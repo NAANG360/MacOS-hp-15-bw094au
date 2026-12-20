@@ -1,0 +1,21 @@
+# Build outputs & archives
+build/
+*.zip
+*.dmg
+*.chunklist
+*.bak
+
+# Generated EFI & working directories (keep user serials/SMBIOS out of git)
+EFI/
+stoney-efi-work/
+com.apple.recovery.boot/
+SysReport/
+Report*.json
+
+# macOS / Linux / Python clutter
+.DS_Store
+__pycache__/
+*.pyc
+*.o
+*.dSYM/
+MacKernelSDK/

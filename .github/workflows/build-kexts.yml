@@ -1,0 +1,38 @@
+name: Build Custom Kexts (macOS)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'kexts/**'
+      - '.github/workflows/build-kexts.yml'
+  workflow_dispatch:
+
+jobs:
+  build-stoney-thermal:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone Acidanthera MacKernelSDK
+        run: |
+          git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git
+
+      - name: Build StoneyThermal.kext
+        working-directory: kexts/StoneyThermal
+        run: |
+          make SDK="$GITHUB_WORKSPACE/MacKernelSDK"
+          file build/StoneyThermal.kext/Contents/MacOS/StoneyThermal
+          nm -gU build/StoneyThermal.kext/Contents/MacOS/StoneyThermal | grep -E "kmod_info|StoneyThermal"
+
+      - name: Package release zip
+        working-directory: kexts/StoneyThermal/build
+        run: |
+          zip -r StoneyThermal-Release.zip StoneyThermal.kext
+
+      - name: Upload kext artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StoneyThermal-Release
+          path: kexts/StoneyThermal/build/StoneyThermal-Release.zip

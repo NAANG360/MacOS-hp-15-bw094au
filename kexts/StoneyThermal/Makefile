@@ -1,0 +1,41 @@
+KEXT_NAME      := StoneyThermal
+BUILD_DIR      ?= build
+BUNDLE_DIR     := $(BUILD_DIR)/$(KEXT_NAME).kext
+MACOS_DIR      := $(BUNDLE_DIR)/Contents/MacOS
+TARGET_BIN     := $(MACOS_DIR)/$(KEXT_NAME)
+
+SDK            ?= $(shell xcrun --sdk macosx --show-sdk-path)
+KHEADERS       := $(SDK)/System/Library/Frameworks/Kernel.framework/Headers
+PHEADERS       := $(SDK)/System/Library/Frameworks/Kernel.framework/PrivateHeaders
+
+COMMON_FLAGS   := -arch x86_64 -mmacosx-version-min=10.15 -mkernel -Os \
+                  -DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
+                  -fno-builtin -fno-common -Wall -Wextra \
+                  -isysroot $(SDK) -I$(KHEADERS) -I$(PHEADERS)
+
+CXXFLAGS       := $(COMMON_FLAGS) -std=c++17 -fapple-kext -fno-exceptions -fno-rtti
+CFLAGS         := $(COMMON_FLAGS) -std=c11
+LDFLAGS        := -arch x86_64 -mmacosx-version-min=10.15 -isysroot $(SDK) \
+                  -Xlinker -kext -nostdlib -lkmodc++ -lkmod -lcc_kext
+
+.PHONY: all clean
+
+all: $(TARGET_BIN)
+
+$(BUILD_DIR):
+	mkdir -p $(BUILD_DIR)
+
+$(BUILD_DIR)/StoneyThermal.o: StoneyThermal.cpp StoneyThermal.hpp | $(BUILD_DIR)
+	clang++ $(CXXFLAGS) -c StoneyThermal.cpp -o $@
+
+$(BUILD_DIR)/StoneyThermal_info.o: StoneyThermal_info.c | $(BUILD_DIR)
+	clang $(CFLAGS) -c StoneyThermal_info.c -o $@
+
+$(TARGET_BIN): $(BUILD_DIR)/StoneyThermal.o $(BUILD_DIR)/StoneyThermal_info.o Info.plist
+	mkdir -p $(MACOS_DIR)
+	clang++ $(LDFLAGS) $(BUILD_DIR)/StoneyThermal.o $(BUILD_DIR)/StoneyThermal_info.o -o $@
+	cp Info.plist $(BUNDLE_DIR)/Contents/Info.plist
+	@echo "[+] Built $(BUNDLE_DIR)"
+
+clean:
+	rm -rf $(BUILD_DIR)
