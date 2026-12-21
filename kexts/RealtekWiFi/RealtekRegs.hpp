@@ -22,6 +22,15 @@ enum class DriverFamily : uint8_t {
     RtlWifi = 2,
 };
 
+enum class ConnState : uint8_t {
+    Idle            = 0,
+    Scanning        = 1,
+    Authenticating  = 2,
+    Associating     = 3,
+    FourWayHandshake = 4,
+    Connected       = 5,
+};
+
 struct ChipSpec {
     ChipId       id;
     DriverFamily family;
@@ -44,16 +53,13 @@ constexpr uint32_t REG_APS_FSMCO      = 0x0004;
 constexpr uint32_t REG_SYS_CLKR       = 0x0008;
 constexpr uint32_t REG_9346CR         = 0x000A;
 constexpr uint32_t REG_AFE_MISC       = 0x0010;
-constexpr uint32_t REG_LDO_EFUSE_CTRL = 0x0030;
 constexpr uint32_t REG_EFUSE_CTRL     = 0x0030;
 constexpr uint32_t REG_EFUSE_TEST     = 0x0034;
 constexpr uint32_t REG_PWR_DATA       = 0x0038;
 constexpr uint32_t REG_GPIO_MUXCFG    = 0x0040;
 constexpr uint32_t REG_LED_CFG        = 0x004C;
-constexpr uint32_t REG_LEDCFG2        = 0x004E;
 constexpr uint32_t REG_PAD_CTRL1      = 0x0064;
 constexpr uint32_t REG_WL_BT_PWR_CTRL = 0x0068;
-constexpr uint32_t REG_AFE_CTRL4      = 0x0078;
 constexpr uint32_t REG_MCU_FWDL       = 0x0080;
 constexpr uint32_t REG_HIMR0          = 0x00B0;
 constexpr uint32_t REG_HISR0          = 0x00B4;
@@ -61,12 +67,51 @@ constexpr uint32_t REG_HIMR1          = 0x00B8;
 constexpr uint32_t REG_HISR1          = 0x00BC;
 constexpr uint32_t REG_SYS_CFG1       = 0x00F0;
 
-// MAC Command / TX / RX Configuration
+// MAC Command / Network Type / TX / RX Configuration
 constexpr uint32_t REG_CR             = 0x0100;
+constexpr uint32_t REG_MSR            = 0x0102;
+constexpr uint32_t REG_TXDMA_PQ_MAP   = 0x010C;
+constexpr uint32_t REG_RXDMA_AGG_TH   = 0x0280;
 constexpr uint32_t REG_TCR            = 0x0604;
 constexpr uint32_t REG_RCR            = 0x0608;
-constexpr uint32_t REG_MACID          = 0x0610; // 6-byte MAC address
+constexpr uint32_t REG_MACID          = 0x0610; // 6-byte STA MAC address
+constexpr uint32_t REG_BSSID          = 0x0618; // 6-byte BSSID
+constexpr uint32_t REG_RXFLTMAP0      = 0x06A0; // Management frame filter
+constexpr uint32_t REG_RXFLTMAP1      = 0x06A2; // Control frame filter
+constexpr uint32_t REG_RXFLTMAP2      = 0x06A4; // Data frame filter
+constexpr uint32_t REG_SECCFG         = 0x0680; // Hardware security config (0 = software crypto)
+
+// RTL8723DE Baseband & 3-Wire RF Registers (rtw88)
+constexpr uint32_t REG_FPGA0_RFMOD    = 0x0800;
+constexpr uint32_t REG_FPGA0_TXINFO   = 0x0804;
+constexpr uint32_t REG_FPGA0_XA_HSSI1 = 0x0820;
+constexpr uint32_t REG_FPGA0_XA_HSSI2 = 0x0824;
+constexpr uint32_t REG_FPGA0_XA_LSSI  = 0x0840; // 3-wire RF Path A write
+constexpr uint32_t REG_FPGA0_XA_READ  = 0x08A0; // 3-wire RF Path A readback
 constexpr uint32_t REG_S0S1_PATHSW    = 0x0948; // RTL8723DE S0/S1 antenna path switch
+constexpr uint32_t REG_OFDM0_TRX_EN   = 0x0C04;
+constexpr uint32_t REG_OFDM0_TRMUX    = 0x0C08;
+
+constexpr uint32_t BIT_CCKEN          = (1u << 24);
+constexpr uint32_t BIT_OFDMEN         = (1u << 25);
+
+// RF Register Offsets
+constexpr uint8_t  RF_AC              = 0x00;
+constexpr uint8_t  RF_CHNLBW          = 0x18;
+
+// RCR Bits (REG_RCR 0x0608)
+constexpr uint32_t RCR_AAP            = (1u << 0);
+constexpr uint32_t RCR_APM            = (1u << 1);
+constexpr uint32_t RCR_AM             = (1u << 2);
+constexpr uint32_t RCR_AB             = (1u << 3);
+constexpr uint32_t RCR_ACF            = (1u << 11);
+constexpr uint32_t RCR_ADF            = (1u << 12);
+constexpr uint32_t RCR_AMF            = (1u << 13);
+constexpr uint32_t RCR_HTC_LOC_CTRL   = (1u << 14);
+constexpr uint32_t RCR_APP_PHYST      = (1u << 28);
+constexpr uint32_t RCR_APP_ICV        = (1u << 29);
+constexpr uint32_t RCR_APP_MIC        = (1u << 30);
+constexpr uint32_t RCR_APP_FCS        = (1u << 31);
 
 // 8051 MCU Firmware Window (4 KiB paged window at 0x1000..0x1FFF)
 constexpr uint32_t REG_FW_WINDOW_BASE = 0x1000;
@@ -77,9 +122,9 @@ constexpr uint32_t kFwMaxSize         = 65536;
 // REG_SYS_FUNC_EN (0x0002) bits
 constexpr uint16_t BIT_FEN_BBRSTB     = (1u << 0);
 constexpr uint16_t BIT_FEN_BB_GLB_RST = (1u << 1);
+constexpr uint16_t BIT_FEN_PCIEA      = (1u << 6);
 constexpr uint16_t BIT_FEN_CPUEN      = (1u << 10);
 constexpr uint16_t BIT_FEN_ELDR       = (1u << 12);
-constexpr uint16_t BIT_FEN_PCIEA      = (1u << 6);
 
 // REG_APS_FSMCO (0x0004) bits
 constexpr uint32_t BIT_APFM_ONMAC     = (1u << 8);
@@ -93,22 +138,17 @@ constexpr uint32_t BIT_PDN_EN         = (1u << 15);
 constexpr uint32_t BIT_MCUFWDL_EN     = (1u << 0);
 constexpr uint32_t BIT_MCUFWDL_RDY    = (1u << 1);
 constexpr uint32_t BIT_FWDL_CHK_RPT   = (1u << 2);
-constexpr uint32_t BIT_MACINI_RDY     = (1u << 3);
-constexpr uint32_t BIT_BBINI_RDY      = (1u << 4);
-constexpr uint32_t BIT_RFINI_RDY      = (1u << 5);
 constexpr uint32_t BIT_WINTINI_RDY    = (1u << 6);
-constexpr uint32_t BIT_RAM_DL_SEL     = (1u << 7);
-constexpr uint32_t BIT_CPRST          = (1u << 23);
 
 // REG_EFUSE_CTRL (0x0030) bits & RTL8723DE logical EFUSE map layout
 constexpr uint32_t BIT_EF_FLAG        = (1u << 31);
 constexpr uint32_t kEfuseLogicalSize  = 512;
 constexpr uint32_t kEfusePhysicalMax  = 512;
-constexpr uint32_t kEfuseXtalOffset   = 0xB9;
 constexpr uint32_t kEfuseChanPlanOff  = 0xB8;
+constexpr uint32_t kEfuseXtalOffset   = 0xB9;
 constexpr uint32_t kEfuseMacOffset    = 0xD0; // PCIe RTL8723DE factory MAC (6 bytes)
 
-// PCIe DMA Descriptor Ring Base Address Registers
+// PCIe DMA Descriptor Ring Base Address & Index Registers
 constexpr uint32_t REG_PCIE_CTRL      = 0x0300;
 constexpr uint32_t REG_BCNQ_DESA      = 0x0308;
 constexpr uint32_t REG_MGQ_DESA       = 0x0318;
@@ -117,6 +157,12 @@ constexpr uint32_t REG_VIQ_DESA       = 0x0328;
 constexpr uint32_t REG_BEQ_DESA       = 0x0330;
 constexpr uint32_t REG_BKQ_DESA       = 0x0338;
 constexpr uint32_t REG_RXQ_DESA       = 0x0340;
+constexpr uint32_t REG_MGQ_TXBD_NUM   = 0x0388;
+constexpr uint32_t REG_BEQ_TXBD_NUM   = 0x0394;
+constexpr uint32_t REG_RXQ_RXBD_NUM   = 0x03B4;
+constexpr uint32_t REG_MGQ_TXBD_IDX   = 0x0398;
+constexpr uint32_t REG_BEQ_TXBD_IDX   = 0x03A4;
+constexpr uint32_t REG_RXQ_RXBD_IDX   = 0x03B6;
 
 // HIMR0 / HISR0 Interrupt Bits
 constexpr uint32_t IMR_RX_DONE        = (1u << 0);
@@ -126,8 +172,14 @@ constexpr uint32_t IMR_TX_BE_OK       = (1u << 5);
 constexpr uint32_t IMR_TX_VI_OK       = (1u << 6);
 constexpr uint32_t IMR_TX_VO_OK       = (1u << 7);
 constexpr uint32_t IMR_TX_MGQ_OK      = (1u << 8);
-constexpr uint32_t IMR_HIGH_DOK       = (1u << 9);
-constexpr uint32_t IMR_BCN_DOK        = (1u << 16);
+
+// TX Queue Select (QSEL) in Realtek TX Descriptor Word 1
+constexpr uint8_t  kQselBe            = 0x00;
+constexpr uint8_t  kQselMgmt          = 0x12;
+
+// Realtek 40-byte TX Descriptor & 24-byte RX Descriptor sizes
+constexpr uint32_t kTxDescSize        = 40;
+constexpr uint32_t kRxDescSize        = 24;
 
 // PCIe Buffer Descriptor (16-byte TX/RX BD entry, 32-bit DMA)
 struct __attribute__((packed)) PcieBufferDesc {
@@ -164,12 +216,30 @@ static_assert(sizeof(FirmwareHeader) == kFwHeaderSize, "FirmwareHeader must be 3
 
 // Shared UserClient ABI (kext <-> rtwctl)
 enum UserClientSelector : uint32_t {
-    kRtwMethodGetStatus    = 0,
-    kRtwMethodTriggerScan  = 1,
-    kRtwMethodConnect      = 2,
-    kRtwMethodDisconnect   = 3,
-    kRtwMethodLoadFirmware = 4,
-    kRtwMethodCount        = 5,
+    kRtwMethodGetStatus      = 0,
+    kRtwMethodTriggerScan    = 1,
+    kRtwMethodConnect        = 2,
+    kRtwMethodDisconnect     = 3,
+    kRtwMethodLoadFirmware   = 4,
+    kRtwMethodGetScanResults = 5,
+    kRtwMethodCount          = 6,
+};
+
+constexpr uint32_t kMaxScanResults = 24;
+
+struct RtwScanEntry {
+    uint8_t  bssid[6];
+    uint8_t  channel;
+    int8_t   rssi;
+    uint8_t  security; // 0=Open, 1=WEP, 2=WPA/WPA2-PSK
+    uint8_t  ssidLen;
+    char     ssid[33];
+    uint8_t  pad[1];
+};
+
+struct RtwScanListOutput {
+    uint32_t     count;
+    RtwScanEntry entries[kMaxScanResults];
 };
 
 struct RtwStatusOutput {
@@ -188,11 +258,19 @@ struct RtwStatusOutput {
     uint16_t fwVersion;
     uint8_t  fwSubversion;
     uint8_t  channelPlan;
+    uint8_t  currentChannel;
+    uint8_t  connState;
+    uint8_t  rfReady;
+    uint8_t  pad0;
     uint8_t  macAddress[6];
-    uint8_t  pad[2];
+    uint8_t  bssid[6];
     uint32_t sysCfg1;
     uint32_t irqCount;
+    uint32_t rxPackets;
+    uint32_t txPackets;
     char     chipName[16];
+    char     ssid[33];
+    uint8_t  pad1[3];
 };
 
 struct RtwConnectInput {

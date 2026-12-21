@@ -72,3 +72,39 @@ jobs:
         with:
           name: RealtekWiFi-Release
           path: kexts/RealtekWiFi/build/RealtekWiFi-Release.zip
+
+  build-realtek-bt:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone Acidanthera MacKernelSDK
+        run: |
+          git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git
+
+      - name: Build RealtekBTFirmware.kext
+        working-directory: kexts/RealtekBTFirmware
+        run: |
+          make MACKERNELSDK="$GITHUB_WORKSPACE/MacKernelSDK"
+          file build/RealtekBTFirmware.kext/Contents/MacOS/RealtekBTFirmware
+          nm -gU build/RealtekBTFirmware.kext/Contents/MacOS/RealtekBTFirmware | grep -E "kmod_info|RealtekBTFirmware"
+
+      - name: Build rtwbtctl userspace CLI
+        working-directory: kexts/RealtekBTFirmware
+        run: |
+          clang -arch x86_64 -mmacosx-version-min=12.0 -Os -Wall -Wextra \
+            tools/rtwbtctl.c -framework IOKit -framework CoreFoundation \
+            -o build/rtwbtctl
+          file build/rtwbtctl
+
+      - name: Package RealtekBTFirmware release zip
+        working-directory: kexts/RealtekBTFirmware/build
+        run: |
+          zip -r RealtekBTFirmware-Release.zip RealtekBTFirmware.kext rtwbtctl
+
+      - name: Upload RealtekBTFirmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealtekBTFirmware-Release
+          path: kexts/RealtekBTFirmware/build/RealtekBTFirmware-Release.zip

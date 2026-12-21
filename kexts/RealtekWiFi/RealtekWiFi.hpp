@@ -1,10 +1,12 @@
 #pragma once
 
 #include <IOKit/IOInterruptEventSource.h>
+#include <IOKit/IOTimerEventSource.h>
 #include <IOKit/network/IOBasicOutputQueue.h>
 #include <IOKit/network/IOEthernetController.h>
 #include <IOKit/network/IOEthernetInterface.h>
 #include <IOKit/pci/IOPCIDevice.h>
+#include "Realtek80211.hpp"
 #include "RealtekHardware.hpp"
 
 class RealtekWiFi : public IOEthernetController {
@@ -34,6 +36,7 @@ public:
 
     // Control plane hooks called by RealtekUserClient
     void     fillStatus(rtw::RtwStatusOutput &out) const;
+    void     fillScanResults(rtw::RtwScanListOutput &out) const;
     IOReturn triggerScan();
     IOReturn connectNetwork(const rtw::RtwConnectInput &req);
     IOReturn disconnectNetwork();
@@ -43,13 +46,20 @@ private:
     IOPCIDevice            *pciDevice {nullptr};
     IOEthernetInterface    *netIf {nullptr};
     IOInterruptEventSource *irqSource {nullptr};
+    IOTimerEventSource     *scanTimer {nullptr};
     OSDictionary           *mediumDict {nullptr};
     RealtekHardware         hw;
+    Realtek80211            wifi;
     IOEthernetAddress       macAddr {};
     bool                    interfaceUp {false};
     bool                    linkUp {false};
     uint32_t                irqCount {0};
+    uint32_t                rxPackets {0};
+    uint32_t                txPackets {0};
 
     bool setupMediumDictionary();
+    void drainRxRing();
+    void syncLinkState();
     static void handleInterrupt(OSObject *owner, IOInterruptEventSource *sender, int count);
+    static void handleScanTimer(OSObject *owner, IOTimerEventSource *sender);
 };

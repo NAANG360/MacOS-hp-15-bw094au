@@ -16,12 +16,13 @@ public:
                             OSObject *target,
                             void *reference) override;
 
-private:
-    RealtekWiFi *driver {nullptr};
-
     static IOReturn sGetStatus(RealtekUserClient *target, void *ref, IOExternalMethodArguments *args);
     static IOReturn sTriggerScan(RealtekUserClient *target, void *ref, IOExternalMethodArguments *args);
     static IOReturn sConnect(RealtekUserClient *target, void *ref, IOExternalMethodArguments *args);
     static IOReturn sDisconnect(RealtekUserClient *target, void *ref, IOExternalMethodArguments *args);
     static IOReturn sLoadFirmware(RealtekUserClient *target, void *ref, IOExternalMethodArguments *args);
+    static IOReturn sGetScanResults(RealtekUserClient *target, void *ref, IOExternalMethodArguments *args);
+
+private:
+    RealtekWiFi *driver {nullptr};
 };

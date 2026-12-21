@@ -21,6 +21,7 @@ LDFLAGS        := -arch x86_64 -mmacosx-version-min=10.15 -isysroot $(SDK) \
                   -Xlinker -kext -nostdlib -lkmodc++ -lkmod -lcc_kext
 
 OBJS           := $(BUILD_DIR)/RealtekHardware.o \
+                  $(BUILD_DIR)/Realtek80211.o \
                   $(BUILD_DIR)/RealtekWiFi.o \
                   $(BUILD_DIR)/RealtekUserClient.o \
                   $(BUILD_DIR)/RealtekWiFi_info.o
@@ -35,7 +36,10 @@ $(BUILD_DIR):
 $(BUILD_DIR)/RealtekHardware.o: RealtekHardware.cpp RealtekHardware.hpp RealtekRegs.hpp | $(BUILD_DIR)
 	clang++ $(CXXFLAGS) -c RealtekHardware.cpp -o $@
 
-$(BUILD_DIR)/RealtekWiFi.o: RealtekWiFi.cpp RealtekWiFi.hpp RealtekHardware.hpp RealtekRegs.hpp | $(BUILD_DIR)
+$(BUILD_DIR)/Realtek80211.o: Realtek80211.cpp Realtek80211.hpp RealtekHardware.hpp RealtekRegs.hpp | $(BUILD_DIR)
+	clang++ $(CXXFLAGS) -c Realtek80211.cpp -o $@
+
+$(BUILD_DIR)/RealtekWiFi.o: RealtekWiFi.cpp RealtekWiFi.hpp Realtek80211.hpp RealtekHardware.hpp RealtekRegs.hpp | $(BUILD_DIR)
 	clang++ $(CXXFLAGS) -c RealtekWiFi.cpp -o $@
 
 $(BUILD_DIR)/RealtekUserClient.o: RealtekUserClient.cpp RealtekUserClient.hpp RealtekWiFi.hpp RealtekRegs.hpp | $(BUILD_DIR)

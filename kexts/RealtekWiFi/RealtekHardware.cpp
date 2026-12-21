@@ -86,61 +86,44 @@ void RealtekHardware::identifyChip() {
 }
 
 uint8_t RealtekHardware::read8(uint32_t reg) const {
-    if (!mmioBase || reg + 1 > mmioLength) {
-        return 0;
-    }
+    if (!mmioBase || reg + 1 > mmioLength) return 0;
     return mmioBase[reg];
 }
 
 uint16_t RealtekHardware::read16(uint32_t reg) const {
-    if (!mmioBase || reg + 2 > mmioLength) {
-        return 0;
-    }
+    if (!mmioBase || reg + 2 > mmioLength) return 0;
     return OSReadLittleInt16(mmioBase, reg);
 }
 
 uint32_t RealtekHardware::read32(uint32_t reg) const {
-    if (!mmioBase || reg + 4 > mmioLength) {
-        return 0;
-    }
+    if (!mmioBase || reg + 4 > mmioLength) return 0;
     return OSReadLittleInt32(mmioBase, reg);
 }
 
 void RealtekHardware::write8(uint32_t reg, uint8_t val) {
-    if (!mmioBase || reg + 1 > mmioLength) {
-        return;
-    }
+    if (!mmioBase || reg + 1 > mmioLength) return;
     mmioBase[reg] = val;
 }
 
 void RealtekHardware::write16(uint32_t reg, uint16_t val) {
-    if (!mmioBase || reg + 2 > mmioLength) {
-        return;
-    }
+    if (!mmioBase || reg + 2 > mmioLength) return;
     OSWriteLittleInt16(mmioBase, reg, val);
 }
 
 void RealtekHardware::write32(uint32_t reg, uint32_t val) {
-    if (!mmioBase || reg + 4 > mmioLength) {
-        return;
-    }
+    if (!mmioBase || reg + 4 > mmioLength) return;
     OSWriteLittleInt32(mmioBase, reg, val);
 }
 
 bool RealtekHardware::powerOn() {
-    if (!mmioBase) {
-        return false;
-    }
+    if (!mmioBase) return false;
 
-    // RTL8723DE power-on sequence (rtw88 rtw8723d_pwr_on)
-    // 1. Disable card power-down & host suspend bits
     uint32_t aps = read32(rtw::REG_APS_FSMCO);
     aps &= ~(rtw::BIT_PDN_EN | rtw::BIT_AFSM_HSUS | rtw::BIT_AFSM_PCIE);
     write32(rtw::REG_APS_FSMCO, aps);
 
-    // 2. Enable analog / digital power rails and trigger MAC power-on FSM
     uint8_t iso = read8(rtw::REG_SYS_ISO_CTRL);
-    iso &= ~0x01; // clear ISO_MD2PP
+    iso &= ~0x01;
     write8(rtw::REG_SYS_ISO_CTRL, iso);
 
     aps = read32(rtw::REG_APS_FSMCO);
@@ -161,12 +144,10 @@ bool RealtekHardware::powerOn() {
         return false;
     }
 
-    // 3. Enable PCIe, baseband, and MAC function blocks
     uint16_t funcEn = read16(rtw::REG_SYS_FUNC_EN);
     funcEn |= (rtw::BIT_FEN_BBRSTB | rtw::BIT_FEN_BB_GLB_RST | rtw::BIT_FEN_PCIEA | rtw::BIT_FEN_ELDR);
     write16(rtw::REG_SYS_FUNC_EN, funcEn);
 
-    // Enable MAC TX/RX DMA, security, and HCI blocks in REG_CR (0x0100)
     write16(rtw::REG_CR, 0x00FF);
 
     poweredOn = true;
@@ -176,9 +157,7 @@ bool RealtekHardware::powerOn() {
 }
 
 void RealtekHardware::powerOff() {
-    if (!mmioBase) {
-        return;
-    }
+    if (!mmioBase) return;
     disableInterrupts();
     write16(rtw::REG_CR, 0x0000);
 
@@ -192,10 +171,10 @@ void RealtekHardware::powerOff() {
     }
     poweredOn = false;
     fwLoaded  = false;
+    rfReady   = false;
 }
 
 bool RealtekHardware::readEfuseByte(uint16_t physAddr, uint8_t &outByte) {
-    // Write target physical address [17:8] and clear BIT_EF_FLAG (bit 31) to issue a read.
     uint32_t ctrl = read32(rtw::REG_EFUSE_CTRL);
     ctrl = (ctrl & 0xFFFC0000u) | ((static_cast<uint32_t>(physAddr) & 0x3FFu) << 8);
     ctrl &= ~rtw::BIT_EF_FLAG;
@@ -213,13 +192,10 @@ bool RealtekHardware::readEfuseByte(uint16_t physAddr, uint8_t &outByte) {
 }
 
 bool RealtekHardware::readEfuseLogicalMap() {
-    if (!mmioBase) {
-        return false;
-    }
+    if (!mmioBase) return false;
 
     memset(efuseLogicalMap, 0xFF, sizeof(efuseLogicalMap));
 
-    // Enable 2.5V EFUSE LDO transiently while reading physical OTP cells
     uint8_t ldo = read8(rtw::REG_EFUSE_TEST + 3);
     write8(rtw::REG_EFUSE_TEST + 3, static_cast<uint8_t>(ldo | 0x80));
 
@@ -231,14 +207,11 @@ bool RealtekHardware::readEfuseLogicalMap() {
             ok = false;
             break;
         }
-        if (hdr == 0xFF) {
-            break; // End of programmed EFUSE stream
-        }
+        if (hdr == 0xFF) break;
 
         uint8_t offset = 0;
         uint8_t wordEn = 0;
         if ((hdr & 0x1Fu) == 0x0Fu) {
-            // Extended 2-byte header format used by RTL8723DE / rtw88
             uint8_t extHdr = 0xFF;
             if (phys >= rtw::kEfusePhysicalMax || !readEfuseByte(phys++, extHdr)) {
                 ok = false;
@@ -253,9 +226,7 @@ bool RealtekHardware::readEfuseLogicalMap() {
 
         const uint16_t logicalBase = static_cast<uint16_t>(offset) * 8u;
         for (uint16_t w = 0; w < 4; ++w) {
-            if ((wordEn & (1u << w)) != 0) {
-                continue; // Bit=1 means word is not present in this block
-            }
+            if ((wordEn & (1u << w)) != 0) continue;
             uint8_t lo = 0xFF, hi = 0xFF;
             if (phys + 1 >= rtw::kEfusePhysicalMax ||
                 !readEfuseByte(phys++, lo) ||
@@ -269,9 +240,7 @@ bool RealtekHardware::readEfuseLogicalMap() {
                 efuseLogicalMap[dst + 1] = hi;
             }
         }
-        if (!ok) {
-            break;
-        }
+        if (!ok) break;
     }
 
     write8(rtw::REG_EFUSE_TEST + 3, ldo);
@@ -294,18 +263,14 @@ bool RealtekHardware::readEfuseLogicalMap() {
               efuseXtalCap, efuseChannelPlan);
     } else {
         efuseValid = false;
-        IOLog("RealtekWiFi: EFUSE parsed (%u phys bytes) but MAC at 0x%02X was empty; using fallback\n",
+        IOLog("RealtekWiFi: EFUSE parsed (%u phys bytes) but MAC at 0x%02X empty; using fallback\n",
               phys, rtw::kEfuseMacOffset);
     }
     return efuseValid;
 }
 
 void RealtekHardware::applyAntennaSelection() {
-    if (!mmioBase || selectedAntenna == 0) {
-        return;
-    }
-    // RTL8723DE single-antenna path switch (HP 103C:8319 uses S0 / ant_sel=2)
-    // Register 0x0948: 0x00000000 selects S1 (main), 0x00000280 selects S0 (aux).
+    if (!mmioBase || selectedAntenna == 0) return;
     if (selectedAntenna == 2) {
         write32(rtw::REG_S0S1_PATHSW, 0x00000280);
     } else if (selectedAntenna == 1) {
@@ -340,16 +305,13 @@ bool RealtekHardware::loadFirmware(const uint8_t *fwData, uint32_t fwLen) {
         return false;
     }
 
-    if (!poweredOn && !powerOn()) {
-        return false;
-    }
+    if (!poweredOn && !powerOn()) return false;
 
     rtw::FirmwareHeader hdr {};
     memcpy(&hdr, fwData, sizeof(hdr));
     const uint16_t sig = OSSwapLittleToHostInt16(hdr.signature);
     const uint16_t ver = OSSwapLittleToHostInt16(hdr.version);
 
-    // RTL8723D / rtw88 firmware signatures start with 0x23xx (or 0x8723)
     if ((sig & 0xFFF0u) != 0x2300u && sig != 0x8723u) {
         IOLog("RealtekWiFi: unexpected firmware signature 0x%04X (expected 0x230x)\n", sig);
         return false;
@@ -358,7 +320,6 @@ bool RealtekHardware::loadFirmware(const uint8_t *fwData, uint32_t fwLen) {
     const uint8_t *payload    = fwData + rtw::kFwHeaderSize;
     const uint32_t payloadLen = fwLen - rtw::kFwHeaderSize;
 
-    // 1. Hold 8051 MCU in reset and enable firmware download mode
     uint16_t funcEn = read16(rtw::REG_SYS_FUNC_EN);
     write16(rtw::REG_SYS_FUNC_EN, static_cast<uint16_t>(funcEn & ~rtw::BIT_FEN_CPUEN));
 
@@ -367,7 +328,6 @@ bool RealtekHardware::loadFirmware(const uint8_t *fwData, uint32_t fwLen) {
     fwdl |= rtw::BIT_MCUFWDL_EN;
     write32(rtw::REG_MCU_FWDL, fwdl);
 
-    // 2. Stream payload in 4 KiB pages into REG_FW_WINDOW_BASE (0x1000)
     const uint32_t numPages = (payloadLen + rtw::kFwPageSize - 1) / rtw::kFwPageSize;
     for (uint32_t p = 0; p < numPages; ++p) {
         const uint32_t off   = p * rtw::kFwPageSize;
@@ -375,7 +335,6 @@ bool RealtekHardware::loadFirmware(const uint8_t *fwData, uint32_t fwLen) {
         writeFirmwarePage(p, payload + off, chunk);
     }
 
-    // 3. Finalize download, verify hardware checksum, and release 8051 MCU reset
     fwdl = read32(rtw::REG_MCU_FWDL);
     fwdl &= ~rtw::BIT_MCUFWDL_EN;
     fwdl |= rtw::BIT_MCUFWDL_RDY;
@@ -387,9 +346,7 @@ bool RealtekHardware::loadFirmware(const uint8_t *fwData, uint32_t fwLen) {
     bool mcuReady = false;
     for (uint32_t i = 0; i < 500; ++i) {
         uint32_t st = read32(rtw::REG_MCU_FWDL);
-        if (st & rtw::BIT_FWDL_CHK_RPT) {
-            chkOk = true;
-        }
+        if (st & rtw::BIT_FWDL_CHK_RPT) chkOk = true;
         if (st & rtw::BIT_WINTINI_RDY) {
             mcuReady = true;
             break;
@@ -409,21 +366,95 @@ bool RealtekHardware::loadFirmware(const uint8_t *fwData, uint32_t fwLen) {
     fwSubversion = hdr.subversion;
     IOLog("RealtekWiFi: 8051 firmware loaded & running (sig=0x%04X v%u.%u, %u bytes)\n",
           sig, fwVersion, fwSubversion, payloadLen);
+
+    initBasebandAndRf();
     return true;
 }
 
-bool RealtekHardware::allocRing(RtwDmaRing &ring, uint32_t entries) {
+void RealtekHardware::writeRfReg(uint8_t rfReg, uint32_t val20) {
+    if (!mmioBase) return;
+    // RTL8723D 3-wire LSSI RF Path A write (bits [27:20]=reg, [19:0]=data)
+    const uint32_t cmd = ((static_cast<uint32_t>(rfReg) & 0xFFu) << 20) | (val20 & 0x000FFFFFu);
+    write32(rtw::REG_FPGA0_XA_LSSI, cmd);
+    IODelay(20);
+}
+
+uint32_t RealtekHardware::readRfReg(uint8_t rfReg) const {
+    if (!mmioBase) return 0;
+    const uint32_t hssi = read32(rtw::REG_FPGA0_XA_HSSI2);
+    const uint32_t addr = (hssi & ~0x7F800000u) | ((static_cast<uint32_t>(rfReg) & 0xFFu) << 23);
+    OSWriteLittleInt32(const_cast<volatile uint8_t *>(mmioBase), rtw::REG_FPGA0_XA_HSSI2, addr);
+    IODelay(10);
+    OSWriteLittleInt32(const_cast<volatile uint8_t *>(mmioBase), rtw::REG_FPGA0_XA_HSSI2, addr | 0x80000000u);
+    IODelay(50);
+    return read32(rtw::REG_FPGA0_XA_READ) & 0x000FFFFFu;
+}
+
+bool RealtekHardware::initBasebandAndRf() {
+    if (!mmioBase || !poweredOn) return false;
+
+    // 1. Enable CCK and OFDM baseband engines (RTL8723DE)
+    uint32_t rfmod = read32(rtw::REG_FPGA0_RFMOD);
+    rfmod |= (rtw::BIT_CCKEN | rtw::BIT_OFDMEN);
+    write32(rtw::REG_FPGA0_RFMOD, rfmod);
+
+    // 2. Enable 1T1R Path A RX/TX baseband paths
+    write32(rtw::REG_OFDM0_TRX_EN, 0x03A05611);
+    write32(rtw::REG_OFDM0_TRMUX,  0x000800E4);
+
+    // 3. Configure RF Path A active mode (RF_AC = 0x33000) and HP single-antenna switch
+    writeRfReg(rtw::RF_AC, 0x33000);
+    applyAntennaSelection();
+
+    // 4. Configure MAC RX filter (RCR) & frame filter maps for management + data frames
+    const uint32_t rcr = rtw::RCR_APP_PHYST | rtw::RCR_APP_ICV | rtw::RCR_APP_MIC |
+                         rtw::RCR_HTC_LOC_CTRL | rtw::RCR_AMF | rtw::RCR_ADF |
+                         rtw::RCR_ACF | rtw::RCR_AB | rtw::RCR_AM | rtw::RCR_APM | rtw::RCR_AAP;
+    write32(rtw::REG_RCR, rcr);
+    write16(rtw::REG_RXFLTMAP0, 0xFFFF); // All management frames (Beacons, ProbeResp, Auth, Assoc)
+    write16(rtw::REG_RXFLTMAP1, 0x0400); // Control frames (PS-Poll)
+    write16(rtw::REG_RXFLTMAP2, 0xFFFF); // All data frames
+
+    // Disable hardware encryption offload (software CCMP-128 handles WPA2 cleanly)
+    write16(rtw::REG_SECCFG, 0x0000);
+
+    setChannel(1);
+    rfReady = true;
+    IOLog("RealtekWiFi: BB/RF initialized (RFMOD=0x%08X RCR=0x%08X ch=%u)\n",
+          read32(rtw::REG_FPGA0_RFMOD), read32(rtw::REG_RCR), curChannel);
+    return true;
+}
+
+void RealtekHardware::setChannel(uint8_t channel) {
+    if (!mmioBase) return;
+    if (channel < 1) channel = 1;
+    if (channel > 14) channel = 14;
+
+    uint32_t val = readRfReg(rtw::RF_CHNLBW);
+    val = (val & ~0x00000CFFu) | (0x3u << 10) | channel; // 20 MHz BW + target 2.4 GHz channel
+    writeRfReg(rtw::RF_CHNLBW, val);
+    curChannel = channel;
+}
+
+void RealtekHardware::setBssid(const uint8_t bssid[6], bool linked) {
+    if (!mmioBase) return;
+    for (uint32_t i = 0; i < 6; ++i) {
+        write8(rtw::REG_BSSID + i, bssid[i]);
+    }
+    uint8_t msr = read8(rtw::REG_MSR) & ~0x03u;
+    if (linked) msr |= 0x02u; // Infrastructure STA mode
+    write8(rtw::REG_MSR, msr);
+}
+
+bool RealtekHardware::allocRing(RtwDmaRing &ring, uint32_t entries, uint32_t bufSize, bool isRx) {
     const mach_vm_size_t bytes = static_cast<mach_vm_size_t>(entries) * sizeof(rtw::PcieBufferDesc);
-    // Realtek PCIe Wi-Fi descriptor rings require 32-bit physically contiguous DMA memory aligned to 4 KiB.
     ring.descMem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
         kernel_task,
         kIODirectionInOut | kIOMemoryPhysicallyContiguous,
         bytes,
         0x00000000FFFFF000ULL
     );
-    if (!ring.descMem) {
-        return false;
-    }
+    if (!ring.descMem) return false;
     if (ring.descMem->prepare() != kIOReturnSuccess) {
         OSSafeReleaseNULL(ring.descMem);
         return false;
@@ -441,14 +472,69 @@ bool RealtekHardware::allocRing(RtwDmaRing &ring, uint32_t entries) {
         return false;
     }
 
+    ring.slots = static_cast<RtwDmaSlot *>(IOMalloc(sizeof(RtwDmaSlot) * entries));
+    if (!ring.slots) {
+        ring.descMem->complete();
+        OSSafeReleaseNULL(ring.descMem);
+        ring.descs = nullptr;
+        return false;
+    }
+    bzero(ring.slots, sizeof(RtwDmaSlot) * entries);
+
     ring.physAddr = static_cast<uint32_t>(phys);
     ring.count    = entries;
-    ring.head     = 0;
-    ring.tail     = 0;
+    ring.hostIdx  = 0;
+    ring.hwIdx    = 0;
+
+    for (uint32_t i = 0; i < entries; ++i) {
+        IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+            kernel_task,
+            kIODirectionInOut | kIOMemoryPhysicallyContiguous,
+            bufSize,
+            0x00000000FFFFF000ULL
+        );
+        if (!buf || buf->prepare() != kIOReturnSuccess) {
+            OSSafeReleaseNULL(buf);
+            freeRing(ring);
+            return false;
+        }
+        IOByteCount bLen = 0;
+        const addr64_t bPhys = buf->getPhysicalSegment(0, &bLen);
+        if (bPhys == 0 || bPhys > 0xFFFFFFFFULL || bLen < bufSize) {
+            buf->complete();
+            OSSafeReleaseNULL(buf);
+            freeRing(ring);
+            return false;
+        }
+        ring.slots[i].mem   = buf;
+        ring.slots[i].vaddr = static_cast<uint8_t *>(buf->getBytesNoCopy());
+        ring.slots[i].paddr = static_cast<uint32_t>(bPhys);
+        ring.slots[i].size  = bufSize;
+        bzero(ring.slots[i].vaddr, bufSize);
+
+        if (isRx) {
+            ring.descs[i].bufSize     = static_cast<uint16_t>(bufSize);
+            ring.descs[i].flags       = 0;
+            ring.descs[i].dmaAddrLow  = ring.slots[i].paddr;
+            ring.descs[i].dmaAddrHigh = 0;
+            ring.descs[i].reserved    = 0;
+        }
+    }
+
     return true;
 }
 
 void RealtekHardware::freeRing(RtwDmaRing &ring) {
+    if (ring.slots) {
+        for (uint32_t i = 0; i < ring.count; ++i) {
+            if (ring.slots[i].mem) {
+                ring.slots[i].mem->complete();
+                OSSafeReleaseNULL(ring.slots[i].mem);
+            }
+        }
+        IOFree(ring.slots, sizeof(RtwDmaSlot) * ring.count);
+        ring.slots = nullptr;
+    }
     if (ring.descMem) {
         ring.descMem->complete();
         OSSafeReleaseNULL(ring.descMem);
@@ -456,19 +542,19 @@ void RealtekHardware::freeRing(RtwDmaRing &ring) {
     ring.descs    = nullptr;
     ring.physAddr = 0;
     ring.count    = 0;
-    ring.head     = 0;
-    ring.tail     = 0;
+    ring.hostIdx  = 0;
+    ring.hwIdx    = 0;
 }
 
 bool RealtekHardware::allocateDmaRings() {
-    if (!allocRing(rxRing, kRxRingEntries) ||
-        !allocRing(txBeRing, kTxRingEntries) ||
-        !allocRing(txMgqRing, kTxRingEntries)) {
+    if (!allocRing(rxRing, kRxRingEntries, kRxBufSize, true) ||
+        !allocRing(txBeRing, kTxBeEntries, kTxBufSize, false) ||
+        !allocRing(txMgqRing, kTxMgqEntries, kTxBufSize, false)) {
         freeDmaRings();
         return false;
     }
-    IOLog("RealtekWiFi: DMA rings allocated (RX=0x%08X BE=0x%08X MGQ=0x%08X)\n",
-          rxRing.physAddr, txBeRing.physAddr, txMgqRing.physAddr);
+    IOLog("RealtekWiFi: DMA rings + packet buffers allocated (RX=0x%08X[%u] BE=0x%08X[%u] MGQ=0x%08X[%u])\n",
+          rxRing.physAddr, rxRing.count, txBeRing.physAddr, txBeRing.count, txMgqRing.physAddr, txMgqRing.count);
     return true;
 }
 
@@ -481,13 +567,106 @@ void RealtekHardware::freeDmaRings() {
 void RealtekHardware::programDmaRingRegisters() {
     if (rxRing.physAddr) {
         write32(rtw::REG_RXQ_DESA, rxRing.physAddr);
+        write16(rtw::REG_RXQ_RXBD_NUM, static_cast<uint16_t>(rxRing.count));
+        write16(rtw::REG_RXQ_RXBD_IDX, 0);
     }
     if (txBeRing.physAddr) {
         write32(rtw::REG_BEQ_DESA, txBeRing.physAddr);
+        write16(rtw::REG_BEQ_TXBD_NUM, static_cast<uint16_t>(txBeRing.count));
+        write16(rtw::REG_BEQ_TXBD_IDX, 0);
     }
     if (txMgqRing.physAddr) {
         write32(rtw::REG_MGQ_DESA, txMgqRing.physAddr);
+        write16(rtw::REG_MGQ_TXBD_NUM, static_cast<uint16_t>(txMgqRing.count));
+        write16(rtw::REG_MGQ_TXBD_IDX, 0);
     }
+}
+
+bool RealtekHardware::submitTxFrame(bool isMgmt, const uint8_t *frame80211, uint32_t frameLen, uint8_t rateIdx) {
+    RtwDmaRing &ring = isMgmt ? txMgqRing : txBeRing;
+    if (!mmioBase || !ring.descs || !ring.slots || !frame80211 || frameLen == 0) return false;
+    if (rtw::kTxDescSize + frameLen > kTxBufSize) return false;
+
+    const uint32_t idx = ring.hostIdx % ring.count;
+    uint8_t *buf = ring.slots[idx].vaddr;
+    bzero(buf, rtw::kTxDescSize);
+
+    // 40-byte Realtek TX Descriptor (rtw88 little-endian layout)
+    uint32_t desc[10] {};
+    const uint8_t qsel = isMgmt ? rtw::kQselMgmt : rtw::kQselBe;
+    const bool isBmc   = (frameLen >= 10) && ((frame80211[4] & 0x01) != 0);
+
+    // DW0: [15:0]=tx_size, [23:16]=offset (40), [24]=bmc, [26]=ls, [27]=fs, [31]=own
+    desc[0] = (frameLen & 0xFFFFu) |
+              (rtw::kTxDescSize << 16) |
+              (isBmc ? (1u << 24) : 0u) |
+              (1u << 26) | (1u << 27) | (1u << 31);
+    // DW1: [12:8]=qsel, [23:22]=sec_type (0=none/software)
+    desc[1] = (static_cast<uint32_t>(qsel) << 8);
+    // DW3: [15]=use_rate, [27:16]=seq
+    desc[3] = (1u << 15) | ((static_cast<uint32_t>(txSeqNum++) & 0x0FFFu) << 16);
+    // DW4: [6:0]=data_rate (0x00=1Mbps CCK for mgmt, 0x0B=54Mbps / 0x04=6Mbps OFDM)
+    desc[4] = (rateIdx & 0x7Fu);
+
+    for (uint32_t w = 0; w < 10; ++w) {
+        OSWriteLittleInt32(buf, w * 4, desc[w]);
+    }
+    memcpy(buf + rtw::kTxDescSize, frame80211, frameLen);
+
+    const uint32_t totalLen = rtw::kTxDescSize + frameLen;
+    ring.descs[idx].bufSize     = static_cast<uint16_t>(totalLen);
+    ring.descs[idx].flags       = 0x8000; // Own/ready bit
+    ring.descs[idx].dmaAddrLow  = ring.slots[idx].paddr;
+    ring.descs[idx].dmaAddrHigh = 0;
+    ring.descs[idx].reserved    = totalLen;
+
+    ring.hostIdx = (ring.hostIdx + 1) % ring.count;
+    write16(isMgmt ? rtw::REG_MGQ_TXBD_IDX : rtw::REG_BEQ_TXBD_IDX,
+            static_cast<uint16_t>(ring.hostIdx));
+    return true;
+}
+
+bool RealtekHardware::pollRxFrame(uint8_t *outBuf, uint32_t maxLen, uint32_t &outLen, int8_t &outRssi) {
+    outLen  = 0;
+    outRssi = -70;
+    if (!mmioBase || !rxRing.descs || !rxRing.slots) return false;
+
+    const uint16_t hwWriteIdx = read16(rtw::REG_RXQ_RXBD_IDX) & 0x0FFFu;
+    if (hwWriteIdx == rxRing.hostIdx) {
+        return false;
+    }
+
+    const uint32_t idx = rxRing.hostIdx % rxRing.count;
+    const uint8_t *buf = rxRing.slots[idx].vaddr;
+
+    // Parse 24-byte Realtek RX Descriptor (rtw88)
+    const uint32_t w0 = OSReadLittleInt32(buf, 0);
+    const uint32_t pktLen      = w0 & 0x3FFFu;
+    const uint32_t drvInfoSize = ((w0 >> 16) & 0x0Fu) * 8u;
+    const uint32_t shift       = (w0 >> 24) & 0x03u;
+    const uint32_t hdrOffset   = rtw::kRxDescSize + drvInfoSize + shift;
+
+    bool valid = false;
+    if (pktLen > 0 && hdrOffset + pktLen <= kRxBufSize && pktLen <= maxLen) {
+        // Extract approximate RSSI from PHY status byte if drvInfoSize >= 8
+        if (drvInfoSize >= 8) {
+            uint8_t rawPwdb = buf[rtw::kRxDescSize + 1];
+            outRssi = static_cast<int8_t>(static_cast<int>(rawPwdb / 2) - 110);
+        }
+        memcpy(outBuf, buf + hdrOffset, pktLen);
+        outLen = pktLen;
+        valid  = true;
+    }
+
+    // Recycle RX descriptor and advance host read index
+    rxRing.descs[idx].bufSize     = static_cast<uint16_t>(kRxBufSize);
+    rxRing.descs[idx].flags       = 0;
+    rxRing.descs[idx].dmaAddrLow  = rxRing.slots[idx].paddr;
+    rxRing.descs[idx].dmaAddrHigh = 0;
+
+    rxRing.hostIdx = (rxRing.hostIdx + 1) % rxRing.count;
+    write16(rtw::REG_RXQ_RXBD_IDX, static_cast<uint16_t>(rxRing.hostIdx));
+    return valid;
 }
 
 void RealtekHardware::enableInterrupts() {
@@ -511,9 +690,7 @@ uint32_t RealtekHardware::ackInterrupts() {
 }
 
 void RealtekHardware::programMacAddress(const uint8_t mac[6]) {
-    if (!mmioBase) {
-        return;
-    }
+    if (!mmioBase) return;
     for (uint32_t i = 0; i < 6; ++i) {
         write8(rtw::REG_MACID + i, mac[i]);
     }
@@ -529,7 +706,6 @@ void RealtekHardware::readMacAddress(uint8_t outMac[6]) const {
         outMac[i] = read8(rtw::REG_MACID + i);
     }
 
-    // Fallback locally-administered MAC if EFUSE/MACID hasn't been initialized yet.
     if (!isValidUnicastMac(outMac)) {
         outMac[0] = 0x02;
         outMac[1] = 0x10;

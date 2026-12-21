@@ -29,18 +29,22 @@ static const IOExternalMethodDispatch kDispatchTable[rtw::kRtwMethodCount] = {
         0, 0,
         0, 0
     },
-    // kRtwMethodLoadFirmware (variable-size firmware binary from userspace)
+    // kRtwMethodLoadFirmware
     {
         reinterpret_cast<IOExternalMethodAction>(&RealtekUserClient::sLoadFirmware),
         0, kIOUCVariableStructureSize,
         0, 0
     },
+    // kRtwMethodGetScanResults
+    {
+        reinterpret_cast<IOExternalMethodAction>(&RealtekUserClient::sGetScanResults),
+        0, 0,
+        0, sizeof(rtw::RtwScanListOutput)
+    },
 };
 
 bool RealtekUserClient::start(IOService *provider) {
-    if (!super::start(provider)) {
-        return false;
-    }
+    if (!super::start(provider)) return false;
     driver = OSDynamicCast(RealtekWiFi, provider);
     return driver != nullptr;
 }
@@ -60,18 +64,14 @@ IOReturn RealtekUserClient::externalMethod(uint32_t selector,
                                            IOExternalMethodDispatch *dispatch,
                                            OSObject *target,
                                            void *reference) {
-    if (selector >= rtw::kRtwMethodCount) {
-        return kIOReturnUnsupported;
-    }
+    if (selector >= rtw::kRtwMethodCount) return kIOReturnUnsupported;
     dispatch = const_cast<IOExternalMethodDispatch *>(&kDispatchTable[selector]);
     target   = this;
     return super::externalMethod(selector, arguments, dispatch, target, reference);
 }
 
 IOReturn RealtekUserClient::sGetStatus(RealtekUserClient *target, void * /*ref*/, IOExternalMethodArguments *args) {
-    if (!target || !target->driver || !args->structureOutput) {
-        return kIOReturnBadArgument;
-    }
+    if (!target || !target->driver || !args->structureOutput) return kIOReturnBadArgument;
     auto *out = reinterpret_cast<rtw::RtwStatusOutput *>(args->structureOutput);
     target->driver->fillStatus(*out);
     args->structureOutputSize = sizeof(rtw::RtwStatusOutput);
@@ -79,31 +79,31 @@ IOReturn RealtekUserClient::sGetStatus(RealtekUserClient *target, void * /*ref*/
 }
 
 IOReturn RealtekUserClient::sTriggerScan(RealtekUserClient *target, void * /*ref*/, IOExternalMethodArguments * /*args*/) {
-    if (!target || !target->driver) {
-        return kIOReturnNotReady;
-    }
+    if (!target || !target->driver) return kIOReturnNotReady;
     return target->driver->triggerScan();
 }
 
 IOReturn RealtekUserClient::sConnect(RealtekUserClient *target, void * /*ref*/, IOExternalMethodArguments *args) {
-    if (!target || !target->driver || !args->structureInput) {
-        return kIOReturnBadArgument;
-    }
+    if (!target || !target->driver || !args->structureInput) return kIOReturnBadArgument;
     const auto *req = reinterpret_cast<const rtw::RtwConnectInput *>(args->structureInput);
     return target->driver->connectNetwork(*req);
 }
 
 IOReturn RealtekUserClient::sDisconnect(RealtekUserClient *target, void * /*ref*/, IOExternalMethodArguments * /*args*/) {
-    if (!target || !target->driver) {
-        return kIOReturnNotReady;
-    }
+    if (!target || !target->driver) return kIOReturnNotReady;
     return target->driver->disconnectNetwork();
 }
 
+IOReturn RealtekUserClient::sGetScanResults(RealtekUserClient *target, void * /*ref*/, IOExternalMethodArguments *args) {
+    if (!target || !target->driver || !args->structureOutput) return kIOReturnBadArgument;
+    auto *out = reinterpret_cast<rtw::RtwScanListOutput *>(args->structureOutput);
+    target->driver->fillScanResults(*out);
+    args->structureOutputSize = sizeof(rtw::RtwScanListOutput);
+    return kIOReturnSuccess;
+}
+
 IOReturn RealtekUserClient::sLoadFirmware(RealtekUserClient *target, void * /*ref*/, IOExternalMethodArguments *args) {
-    if (!target || !target->driver) {
-        return kIOReturnNotReady;
-    }
+    if (!target || !target->driver) return kIOReturnNotReady;
 
     if (args->structureInput && args->structureInputSize > 0) {
         return target->driver->loadFirmwareImage(
@@ -112,20 +112,14 @@ IOReturn RealtekUserClient::sLoadFirmware(RealtekUserClient *target, void * /*re
         );
     }
 
-    if (!args->structureInputDescriptor) {
-        return kIOReturnBadArgument;
-    }
+    if (!args->structureInputDescriptor) return kIOReturnBadArgument;
 
     IOMemoryDescriptor *desc = args->structureInputDescriptor;
     const IOByteCount len = desc->getLength();
-    if (len <= rtw::kFwHeaderSize || len > rtw::kFwMaxSize) {
-        return kIOReturnBadArgument;
-    }
+    if (len <= rtw::kFwHeaderSize || len > rtw::kFwMaxSize) return kIOReturnBadArgument;
 
     IOReturn kr = desc->prepare(kIODirectionOut);
-    if (kr != kIOReturnSuccess) {
-        return kr;
-    }
+    if (kr != kIOReturnSuccess) return kr;
 
     auto *buf = static_cast<uint8_t *>(IOMalloc(len));
     if (!buf) {

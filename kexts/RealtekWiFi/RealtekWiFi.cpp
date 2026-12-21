@@ -1,5 +1,6 @@
 #include "RealtekWiFi.hpp"
 #include <IOKit/IOLib.h>
+#include <sys/kpi_mbuf.h>
 
 #define super IOEthernetController
 OSDefineMetaClassAndStructors(RealtekWiFi, IOEthernetController)
@@ -19,7 +20,6 @@ bool RealtekWiFi::start(IOService *provider) {
         return false;
     }
 
-    // Milestone 2: power-on MAC, parse logical EFUSE map (real factory MAC + xtal), apply HP antenna quirk
     if (hw.powerOn()) {
         hw.readEfuseLogicalMap();
         hw.applyAntennaSelection();
@@ -32,6 +32,8 @@ bool RealtekWiFi::start(IOService *provider) {
     }
 
     hw.readMacAddress(macAddr.bytes);
+    wifi.init(&hw, macAddr.bytes);
+
     IOLog("RealtekWiFi: active MAC %02x:%02x:%02x:%02x:%02x:%02x (efuse=%s ant_sel=%u)\n",
           macAddr.bytes[0], macAddr.bytes[1], macAddr.bytes[2],
           macAddr.bytes[3], macAddr.bytes[4], macAddr.bytes[5],
@@ -63,8 +65,19 @@ bool RealtekWiFi::start(IOService *provider) {
         return false;
     }
 
-    if (!setupMediumDictionary()) {
+    scanTimer = IOTimerEventSource::timerEventSource(this, &RealtekWiFi::handleScanTimer);
+    if (!scanTimer || wl->addEventSource(scanTimer) != kIOReturnSuccess) {
         wl->removeEventSource(irqSource);
+        OSSafeReleaseNULL(irqSource);
+        OSSafeReleaseNULL(scanTimer);
+        hw.release();
+        return false;
+    }
+
+    if (!setupMediumDictionary()) {
+        wl->removeEventSource(scanTimer);
+        wl->removeEventSource(irqSource);
+        OSSafeReleaseNULL(scanTimer);
         OSSafeReleaseNULL(irqSource);
         hw.release();
         return false;
@@ -72,7 +85,9 @@ bool RealtekWiFi::start(IOService *provider) {
 
     if (!attachInterface(reinterpret_cast<IONetworkInterface **>(&netIf), true)) {
         IOLog("RealtekWiFi: attachInterface failed\n");
+        wl->removeEventSource(scanTimer);
         wl->removeEventSource(irqSource);
+        OSSafeReleaseNULL(scanTimer);
         OSSafeReleaseNULL(irqSource);
         hw.release();
         return false;
@@ -83,6 +98,14 @@ bool RealtekWiFi::start(IOService *provider) {
 }
 
 void RealtekWiFi::stop(IOService *provider) {
+    if (scanTimer) {
+        scanTimer->cancelTimeout();
+        if (IOWorkLoop *wl = getWorkLoop()) {
+            wl->removeEventSource(scanTimer);
+        }
+        OSSafeReleaseNULL(scanTimer);
+    }
+
     if (netIf) {
         detachInterface(netIf);
         OSSafeReleaseNULL(netIf);
@@ -108,9 +131,7 @@ void RealtekWiFi::free() {
 
 bool RealtekWiFi::setupMediumDictionary() {
     mediumDict = OSDictionary::withCapacity(2);
-    if (!mediumDict) {
-        return false;
-    }
+    if (!mediumDict) return false;
 
     IONetworkMedium *autoMed = IONetworkMedium::medium(kIOMediumEthernetAuto, 0);
     IONetworkMedium *wifiMed = IONetworkMedium::medium(
@@ -137,71 +158,70 @@ IOReturn RealtekWiFi::enable(IONetworkInterface * /*netif*/) {
         hw.applyAntennaSelection();
     }
     hw.programDmaRingRegisters();
-    if (irqSource) {
-        irqSource->enable();
-    }
+    if (irqSource) irqSource->enable();
     hw.enableInterrupts();
     interfaceUp = true;
 
-    setLinkStatus(kIONetworkLinkValid, getSelectedMedium(), 0);
-    IOLog("RealtekWiFi: interface enabled (fwLoaded=%d, awaiting 802.11 association)\n",
-          hw.isFirmwareLoaded() ? 1 : 0);
+    syncLinkState();
+    IOLog("RealtekWiFi: interface enabled (fwLoaded=%d rfReady=%d)\n",
+          hw.isFirmwareLoaded() ? 1 : 0, hw.isRfReady() ? 1 : 0);
     return kIOReturnSuccess;
 }
 
 IOReturn RealtekWiFi::disable(IONetworkInterface * /*netif*/) {
     interfaceUp = false;
     linkUp      = false;
+    wifi.disconnect();
     hw.disableInterrupts();
-    if (irqSource) {
-        irqSource->disable();
-    }
+    if (irqSource) irqSource->disable();
     setLinkStatus(kIONetworkLinkValid, nullptr, 0);
     return kIOReturnSuccess;
 }
 
 IOReturn RealtekWiFi::getHardwareAddress(IOEthernetAddress *addrP) {
-    if (!addrP) {
-        return kIOReturnBadArgument;
-    }
+    if (!addrP) return kIOReturnBadArgument;
     *addrP = macAddr;
     return kIOReturnSuccess;
 }
 
-IOReturn RealtekWiFi::setPromiscuousMode(bool /*active*/) {
-    return kIOReturnSuccess;
-}
-
-IOReturn RealtekWiFi::setMulticastMode(bool /*active*/) {
-    return kIOReturnSuccess;
-}
-
-IOReturn RealtekWiFi::setMulticastList(IOEthernetAddress * /*addrs*/, UInt32 /*count*/) {
-    return kIOReturnSuccess;
-}
+IOReturn RealtekWiFi::setPromiscuousMode(bool /*active*/) { return kIOReturnSuccess; }
+IOReturn RealtekWiFi::setMulticastMode(bool /*active*/) { return kIOReturnSuccess; }
+IOReturn RealtekWiFi::setMulticastList(IOEthernetAddress * /*addrs*/, UInt32 /*count*/) { return kIOReturnSuccess; }
 
 IOReturn RealtekWiFi::selectMedium(const IONetworkMedium *medium) {
-    if (!medium) {
-        return kIOReturnBadArgument;
-    }
+    if (!medium) return kIOReturnBadArgument;
     setSelectedMedium(medium);
     return kIOReturnSuccess;
 }
 
 IOReturn RealtekWiFi::getMaxPacketSize(UInt32 *maxSize) const {
-    if (!maxSize) {
-        return kIOReturnBadArgument;
-    }
+    if (!maxSize) return kIOReturnBadArgument;
     *maxSize = kIOEthernetMaxPacketSize;
     return kIOReturnSuccess;
 }
 
 UInt32 RealtekWiFi::outputPacket(mbuf_t m, void * /*param*/) {
-    if (!m) {
+    if (!m) return kIOReturnOutputDropped;
+
+    if (!wifi.isConnected() || !hw.isFirmwareLoaded()) {
+        freePacket(m);
         return kIOReturnOutputDropped;
     }
-    // Milestone 3 will encapsulate Ethernet II -> 802.11 data frames into txBeRing.
+
+    uint8_t linearBuf[1520];
+    const size_t totalLen = mbuf_pkthdr_len(m);
+    if (totalLen < 14 || totalLen > sizeof(linearBuf)) {
+        freePacket(m);
+        return kIOReturnOutputDropped;
+    }
+
+    mbuf_copydata(m, 0, totalLen, linearBuf);
     freePacket(m);
+
+    if (wifi.transmitEthernet(linearBuf, static_cast<uint32_t>(totalLen))) {
+        txPackets++;
+        return kIOReturnOutputSuccess;
+    }
     return kIOReturnOutputDropped;
 }
 
@@ -221,14 +241,66 @@ const OSString *RealtekWiFi::newModelString() const {
     return OSString::withCString(hw.chipSpec().name);
 }
 
+void RealtekWiFi::syncLinkState() {
+    const bool nowUp = wifi.isConnected();
+    if (nowUp != linkUp) {
+        linkUp = nowUp;
+        if (linkUp) {
+            setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, getSelectedMedium(), 150000000ULL);
+        } else {
+            setLinkStatus(kIONetworkLinkValid, getSelectedMedium(), 0);
+        }
+    }
+}
+
+void RealtekWiFi::drainRxRing() {
+    uint8_t raw80211[2400];
+    uint8_t ethBuf[1600];
+    uint32_t frameLen = 0;
+    uint32_t ethLen   = 0;
+    int8_t   rssi     = -70;
+
+    for (uint32_t budget = 0; budget < 32; ++budget) {
+        if (!hw.pollRxFrame(raw80211, sizeof(raw80211), frameLen, rssi)) {
+            break;
+        }
+        rxPackets++;
+        if (wifi.processRx80211(raw80211, frameLen, rssi, ethBuf, sizeof(ethBuf), ethLen) &&
+            netIf && ethLen >= 14) {
+            mbuf_t m = allocatePacket(ethLen);
+            if (m) {
+                mbuf_copyback(m, 0, ethLen, ethBuf, MBUF_DONTWAIT);
+                netIf->inputPacket(m, ethLen, IONetworkInterface::kInputOptionQueuePacket);
+            }
+        }
+    }
+    if (netIf) {
+        netIf->flushInputQueue();
+    }
+    syncLinkState();
+}
+
 void RealtekWiFi::handleInterrupt(OSObject *owner, IOInterruptEventSource * /*sender*/, int /*count*/) {
     auto *self = OSDynamicCast(RealtekWiFi, owner);
-    if (!self) {
-        return;
-    }
+    if (!self) return;
     const uint32_t status = self->hw.ackInterrupts();
     if (status != 0) {
         self->irqCount++;
+        if (status & (rtw::IMR_RX_DONE | rtw::IMR_RX_OVERFLOW)) {
+            self->drainRxRing();
+        }
+    }
+}
+
+void RealtekWiFi::handleScanTimer(OSObject *owner, IOTimerEventSource * /*sender*/) {
+    auto *self = OSDynamicCast(RealtekWiFi, owner);
+    if (!self) return;
+    self->drainRxRing();
+    if (self->wifi.isScanning()) {
+        self->wifi.stepScanChannel();
+        if (self->wifi.isScanning() && self->scanTimer) {
+            self->scanTimer->setTimeoutMS(120);
+        }
     }
 }
 
@@ -249,37 +321,51 @@ void RealtekWiFi::fillStatus(rtw::RtwStatusOutput &out) const {
     out.fwVersion      = hw.firmwareVersion();
     out.fwSubversion   = hw.firmwareSubversion();
     out.channelPlan    = hw.channelPlan();
+    out.currentChannel = hw.currentChannel();
+    out.connState      = static_cast<uint8_t>(wifi.state());
+    out.rfReady        = hw.isRfReady() ? 1 : 0;
     memcpy(out.macAddress, macAddr.bytes, 6);
+    memcpy(out.bssid, wifi.currentBssid(), 6);
     out.sysCfg1        = hw.sysCfg1();
     out.irqCount       = irqCount;
+    out.rxPackets      = rxPackets;
+    out.txPackets      = txPackets;
     strlcpy(out.chipName, hw.chipSpec().name, sizeof(out.chipName));
+    strlcpy(out.ssid, wifi.currentSsid(), sizeof(out.ssid));
+}
+
+void RealtekWiFi::fillScanResults(rtw::RtwScanListOutput &out) const {
+    wifi.fillScanList(out);
 }
 
 IOReturn RealtekWiFi::loadFirmwareImage(const uint8_t *fwData, uint32_t fwLen) {
     if (!hw.loadFirmware(fwData, fwLen)) {
         return kIOReturnIOError;
     }
+    hw.programDmaRingRegisters();
+    hw.enableInterrupts();
     setProperty("RtwFirmwareLoaded", true);
     setProperty("RtwFirmwareVersion", static_cast<unsigned long long>(hw.firmwareVersion()), 16);
-    hw.applyAntennaSelection();
+    setProperty("RtwRfReady", hw.isRfReady());
     return kIOReturnSuccess;
 }
 
 IOReturn RealtekWiFi::triggerScan() {
-    IOLog("RealtekWiFi: scan requested (fwLoaded=%d, 802.11 management engine pending Milestone 3)\n",
-          hw.isFirmwareLoaded() ? 1 : 0);
-    return hw.isFirmwareLoaded() ? kIOReturnSuccess : kIOReturnNotReady;
+    if (!hw.isFirmwareLoaded()) return kIOReturnNotReady;
+    wifi.startScan();
+    if (scanTimer) {
+        scanTimer->setTimeoutMS(120);
+    }
+    return kIOReturnSuccess;
 }
 
 IOReturn RealtekWiFi::connectNetwork(const rtw::RtwConnectInput &req) {
-    IOLog("RealtekWiFi: connect requested for SSID '%s' (fwLoaded=%d)\n",
-          req.ssid, hw.isFirmwareLoaded() ? 1 : 0);
-    return hw.isFirmwareLoaded() ? kIOReturnSuccess : kIOReturnNotReady;
+    if (!hw.isFirmwareLoaded()) return kIOReturnNotReady;
+    return wifi.startConnect(req) ? kIOReturnSuccess : kIOReturnNotFound;
 }
 
 IOReturn RealtekWiFi::disconnectNetwork() {
-    linkUp = false;
-    setLinkStatus(kIONetworkLinkValid, getSelectedMedium(), 0);
-    IOLog("RealtekWiFi: disconnected\n");
+    wifi.disconnect();
+    syncLinkState();
     return kIOReturnSuccess;
 }
