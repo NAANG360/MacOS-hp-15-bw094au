@@ -10,7 +10,7 @@ on:
 
 jobs:
   build-stoney-thermal:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,7 +38,7 @@ jobs:
           path: kexts/StoneyThermal/build/StoneyThermal-Release.zip
 
   build-realtek-wifi:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

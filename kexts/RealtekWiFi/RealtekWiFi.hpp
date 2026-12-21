@@ -37,6 +37,7 @@ public:
     IOReturn triggerScan();
     IOReturn connectNetwork(const rtw::RtwConnectInput &req);
     IOReturn disconnectNetwork();
+    IOReturn loadFirmwareImage(const uint8_t *fwData, uint32_t fwLen);
 
 private:
     IOPCIDevice            *pciDevice {nullptr};

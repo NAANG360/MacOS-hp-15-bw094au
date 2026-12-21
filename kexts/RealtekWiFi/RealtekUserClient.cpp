@@ -1,4 +1,5 @@
 #include "RealtekUserClient.hpp"
+#include <IOKit/IOLib.h>
 
 #define super IOUserClient
 OSDefineMetaClassAndStructors(RealtekUserClient, IOUserClient)
@@ -26,6 +27,12 @@ static const IOExternalMethodDispatch kDispatchTable[rtw::kRtwMethodCount] = {
     {
         reinterpret_cast<IOExternalMethodAction>(&RealtekUserClient::sDisconnect),
         0, 0,
+        0, 0
+    },
+    // kRtwMethodLoadFirmware (variable-size firmware binary from userspace)
+    {
+        reinterpret_cast<IOExternalMethodAction>(&RealtekUserClient::sLoadFirmware),
+        0, kIOUCVariableStructureSize,
         0, 0
     },
 };
@@ -91,4 +98,50 @@ IOReturn RealtekUserClient::sDisconnect(RealtekUserClient *target, void * /*ref*
         return kIOReturnNotReady;
     }
     return target->driver->disconnectNetwork();
+}
+
+IOReturn RealtekUserClient::sLoadFirmware(RealtekUserClient *target, void * /*ref*/, IOExternalMethodArguments *args) {
+    if (!target || !target->driver) {
+        return kIOReturnNotReady;
+    }
+
+    if (args->structureInput && args->structureInputSize > 0) {
+        return target->driver->loadFirmwareImage(
+            reinterpret_cast<const uint8_t *>(args->structureInput),
+            args->structureInputSize
+        );
+    }
+
+    if (!args->structureInputDescriptor) {
+        return kIOReturnBadArgument;
+    }
+
+    IOMemoryDescriptor *desc = args->structureInputDescriptor;
+    const IOByteCount len = desc->getLength();
+    if (len <= rtw::kFwHeaderSize || len > rtw::kFwMaxSize) {
+        return kIOReturnBadArgument;
+    }
+
+    IOReturn kr = desc->prepare(kIODirectionOut);
+    if (kr != kIOReturnSuccess) {
+        return kr;
+    }
+
+    auto *buf = static_cast<uint8_t *>(IOMalloc(len));
+    if (!buf) {
+        desc->complete(kIODirectionOut);
+        return kIOReturnNoMemory;
+    }
+
+    const IOByteCount copied = desc->readBytes(0, buf, len);
+    desc->complete(kIODirectionOut);
+
+    if (copied != len) {
+        IOFree(buf, len);
+        return kIOReturnIOError;
+    }
+
+    kr = target->driver->loadFirmwareImage(buf, static_cast<uint32_t>(len));
+    IOFree(buf, len);
+    return kr;
 }

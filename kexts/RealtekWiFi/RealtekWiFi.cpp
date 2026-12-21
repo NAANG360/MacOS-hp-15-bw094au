@@ -19,6 +19,12 @@ bool RealtekWiFi::start(IOService *provider) {
         return false;
     }
 
+    // Milestone 2: power-on MAC, parse logical EFUSE map (real factory MAC + xtal), apply HP antenna quirk
+    if (hw.powerOn()) {
+        hw.readEfuseLogicalMap();
+        hw.applyAntennaSelection();
+    }
+
     if (!hw.allocateDmaRings()) {
         IOLog("RealtekWiFi: failed to allocate 32-bit DMA rings\n");
         hw.release();
@@ -26,14 +32,17 @@ bool RealtekWiFi::start(IOService *provider) {
     }
 
     hw.readMacAddress(macAddr.bytes);
-    IOLog("RealtekWiFi: MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+    IOLog("RealtekWiFi: active MAC %02x:%02x:%02x:%02x:%02x:%02x (efuse=%s ant_sel=%u)\n",
           macAddr.bytes[0], macAddr.bytes[1], macAddr.bytes[2],
-          macAddr.bytes[3], macAddr.bytes[4], macAddr.bytes[5]);
+          macAddr.bytes[3], macAddr.bytes[4], macAddr.bytes[5],
+          hw.isEfuseValid() ? "valid" : "fallback", hw.antennaSel());
 
     setProperty("RtwChipName", hw.chipSpec().name);
     setProperty("RtwFirmwareName", hw.chipSpec().firmwareName);
     setProperty("RtwChipCut", static_cast<unsigned long long>(hw.chipCut()), 8);
     setProperty("RtwSysCfg1", static_cast<unsigned long long>(hw.sysCfg1()), 32);
+    setProperty("RtwEfuseValid", hw.isEfuseValid());
+    setProperty("RtwAntennaSel", static_cast<unsigned long long>(hw.antennaSel()), 8);
 
     IOWorkLoop *wl = getWorkLoop();
     if (!wl) {
@@ -123,6 +132,10 @@ bool RealtekWiFi::setupMediumDictionary() {
 }
 
 IOReturn RealtekWiFi::enable(IONetworkInterface * /*netif*/) {
+    if (!hw.isPowerOn()) {
+        hw.powerOn();
+        hw.applyAntennaSelection();
+    }
     hw.programDmaRingRegisters();
     if (irqSource) {
         irqSource->enable();
@@ -131,7 +144,8 @@ IOReturn RealtekWiFi::enable(IONetworkInterface * /*netif*/) {
     interfaceUp = true;
 
     setLinkStatus(kIONetworkLinkValid, getSelectedMedium(), 0);
-    IOLog("RealtekWiFi: interface enabled (awaiting firmware + 802.11 association)\n");
+    IOLog("RealtekWiFi: interface enabled (fwLoaded=%d, awaiting 802.11 association)\n",
+          hw.isFirmwareLoaded() ? 1 : 0);
     return kIOReturnSuccess;
 }
 
@@ -186,7 +200,7 @@ UInt32 RealtekWiFi::outputPacket(mbuf_t m, void * /*param*/) {
     if (!m) {
         return kIOReturnOutputDropped;
     }
-    // Milestone 2 will encapsulate Ethernet II -> 802.11 data frames into txBeRing.
+    // Milestone 3 will encapsulate Ethernet II -> 802.11 data frames into txBeRing.
     freePacket(m);
     return kIOReturnOutputDropped;
 }
@@ -220,25 +234,47 @@ void RealtekWiFi::handleInterrupt(OSObject *owner, IOInterruptEventSource * /*se
 
 void RealtekWiFi::fillStatus(rtw::RtwStatusOutput &out) const {
     bzero(&out, sizeof(out));
-    out.vendorId     = hw.vendorId();
-    out.deviceId     = hw.deviceId();
-    out.chipCut      = hw.chipCut();
-    out.driverFamily = static_cast<uint8_t>(hw.chipSpec().family);
-    out.linkUp       = linkUp ? 1 : 0;
+    out.vendorId       = hw.vendorId();
+    out.deviceId       = hw.deviceId();
+    out.subsysVendorId = hw.subsysVendorId();
+    out.subsysDeviceId = hw.subsysDeviceId();
+    out.chipCut        = hw.chipCut();
+    out.driverFamily   = static_cast<uint8_t>(hw.chipSpec().family);
+    out.linkUp         = linkUp ? 1 : 0;
+    out.powerOn        = hw.isPowerOn() ? 1 : 0;
+    out.efuseValid     = hw.isEfuseValid() ? 1 : 0;
+    out.fwLoaded       = hw.isFirmwareLoaded() ? 1 : 0;
+    out.antennaSel     = hw.antennaSel();
+    out.xtalCap        = hw.xtalCap();
+    out.fwVersion      = hw.firmwareVersion();
+    out.fwSubversion   = hw.firmwareSubversion();
+    out.channelPlan    = hw.channelPlan();
     memcpy(out.macAddress, macAddr.bytes, 6);
-    out.sysCfg1      = hw.sysCfg1();
-    out.irqCount     = irqCount;
+    out.sysCfg1        = hw.sysCfg1();
+    out.irqCount       = irqCount;
     strlcpy(out.chipName, hw.chipSpec().name, sizeof(out.chipName));
 }
 
-IOReturn RealtekWiFi::triggerScan() {
-    IOLog("RealtekWiFi: scan requested (802.11 management engine pending Milestone 2)\n");
+IOReturn RealtekWiFi::loadFirmwareImage(const uint8_t *fwData, uint32_t fwLen) {
+    if (!hw.loadFirmware(fwData, fwLen)) {
+        return kIOReturnIOError;
+    }
+    setProperty("RtwFirmwareLoaded", true);
+    setProperty("RtwFirmwareVersion", static_cast<unsigned long long>(hw.firmwareVersion()), 16);
+    hw.applyAntennaSelection();
     return kIOReturnSuccess;
 }
 
+IOReturn RealtekWiFi::triggerScan() {
+    IOLog("RealtekWiFi: scan requested (fwLoaded=%d, 802.11 management engine pending Milestone 3)\n",
+          hw.isFirmwareLoaded() ? 1 : 0);
+    return hw.isFirmwareLoaded() ? kIOReturnSuccess : kIOReturnNotReady;
+}
+
 IOReturn RealtekWiFi::connectNetwork(const rtw::RtwConnectInput &req) {
-    IOLog("RealtekWiFi: connect requested for SSID '%s'\n", req.ssid);
-    return kIOReturnSuccess;
+    IOLog("RealtekWiFi: connect requested for SSID '%s' (fwLoaded=%d)\n",
+          req.ssid, hw.isFirmwareLoaded() ? 1 : 0);
+    return hw.isFirmwareLoaded() ? kIOReturnSuccess : kIOReturnNotReady;
 }
 
 IOReturn RealtekWiFi::disconnectNetwork() {
