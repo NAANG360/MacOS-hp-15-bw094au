@@ -22,7 +22,7 @@ jobs:
       - name: Build StoneyThermal.kext
         working-directory: kexts/StoneyThermal
         run: |
-          make SDK="$GITHUB_WORKSPACE/MacKernelSDK"
+          make MACKERNELSDK="$GITHUB_WORKSPACE/MacKernelSDK"
           file build/StoneyThermal.kext/Contents/MacOS/StoneyThermal
           nm -gU build/StoneyThermal.kext/Contents/MacOS/StoneyThermal | grep -E "kmod_info|StoneyThermal"
 
@@ -50,7 +50,7 @@ jobs:
       - name: Build RealtekWiFi.kext
         working-directory: kexts/RealtekWiFi
         run: |
-          make SDK="$GITHUB_WORKSPACE/MacKernelSDK"
+          make MACKERNELSDK="$GITHUB_WORKSPACE/MacKernelSDK"
           file build/RealtekWiFi.kext/Contents/MacOS/RealtekWiFi
           nm -gU build/RealtekWiFi.kext/Contents/MacOS/RealtekWiFi | grep -E "kmod_info|RealtekWiFi|RealtekUserClient"
 

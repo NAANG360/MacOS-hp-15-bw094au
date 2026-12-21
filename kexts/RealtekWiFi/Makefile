@@ -5,17 +5,19 @@ MACOS_DIR      := $(BUNDLE_DIR)/Contents/MacOS
 TARGET_BIN     := $(MACOS_DIR)/$(KEXT_NAME)
 
 SDK            ?= $(shell xcrun --sdk macosx --show-sdk-path)
+MACKERNELSDK   ?= ../../MacKernelSDK
 KHEADERS       := $(SDK)/System/Library/Frameworks/Kernel.framework/Headers
 PHEADERS       := $(SDK)/System/Library/Frameworks/Kernel.framework/PrivateHeaders
 
 COMMON_FLAGS   := -arch x86_64 -mmacosx-version-min=10.15 -mkernel -Os \
                   -DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT \
                   -fno-builtin -fno-common -Wall -Wextra \
-                  -isysroot $(SDK) -I$(KHEADERS) -I$(PHEADERS)
+                  -isysroot $(SDK) -I$(MACKERNELSDK)/Headers -I$(KHEADERS) -I$(PHEADERS)
 
 CXXFLAGS       := $(COMMON_FLAGS) -std=c++17 -fapple-kext -fno-exceptions -fno-rtti
 CFLAGS         := $(COMMON_FLAGS) -std=c11
 LDFLAGS        := -arch x86_64 -mmacosx-version-min=10.15 -isysroot $(SDK) \
+                  -L$(MACKERNELSDK)/Library/x86_64 \
                   -Xlinker -kext -nostdlib -lkmodc++ -lkmod -lcc_kext
 
 OBJS           := $(BUILD_DIR)/RealtekHardware.o \
