@@ -8,6 +8,7 @@
 namespace rtwbt {
 
 // Realtek USB Bluetooth HCI Opcodes (from Linux btrtl.c)
+constexpr uint16_t kHciOpReset            = 0x0C03;
 constexpr uint16_t kHciOpReadLocalVersion = 0x1001;
 constexpr uint16_t kHciOpRtlReadRomVer    = 0xFC6D;
 constexpr uint16_t kHciOpRtlDownloadFw    = 0xFC20;
@@ -51,6 +52,7 @@ private:
     uint32_t         fragmentsSent {0};
 
     IOReturn sendHciCommand(uint16_t opcode, const uint8_t *params, uint8_t paramLen);
+    bool     tryLoadEmbeddedFirmware();
 };
 
 class RealtekBTUserClient : public IOUserClient {

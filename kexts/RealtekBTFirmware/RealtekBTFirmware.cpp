@@ -1,6 +1,16 @@
 #include "RealtekBTFirmware.hpp"
 #include <IOKit/IOLib.h>
 
+#if __has_include("rtl8723d_fw_embedded.h")
+#include "rtl8723d_fw_embedded.h"
+#define RTWBT_HAS_EMBEDDED_FW 1
+#endif
+
+#if __has_include("rtl8723d_config_embedded.h")
+#include "rtl8723d_config_embedded.h"
+#define RTWBT_HAS_EMBEDDED_CFG 1
+#endif
+
 #define super IOService
 OSDefineMetaClassAndStructors(RealtekBTFirmware, IOService)
 
@@ -20,8 +30,13 @@ bool RealtekBTFirmware::start(IOService *provider) {
     setProperty("RtwBtProductID", static_cast<unsigned long long>(pid), 16);
     setProperty("RtwBtFirmwareLoaded", false);
 
-    IOLog("RealtekBTFirmware: attached to Realtek USB BT (%04X:%04X) — ready for rtl8723d_fw upload\n",
-          vid, pid);
+    if (tryLoadEmbeddedFirmware()) {
+        IOLog("RealtekBTFirmware: auto-loaded embedded firmware for %04X:%04X at boot\n", vid, pid);
+    } else {
+        IOLog("RealtekBTFirmware: attached to Realtek USB BT (%04X:%04X) — awaiting rtl8723d_fw upload\n",
+              vid, pid);
+    }
+
     registerService();
     return true;
 }
@@ -29,6 +44,33 @@ bool RealtekBTFirmware::start(IOService *provider) {
 void RealtekBTFirmware::stop(IOService *provider) {
     usbDevice = nullptr;
     super::stop(provider);
+}
+
+bool RealtekBTFirmware::tryLoadEmbeddedFirmware() {
+#ifdef RTWBT_HAS_EMBEDDED_FW
+    uint32_t totalLen = kEmbeddedRtl8723dBtFw_len;
+#ifdef RTWBT_HAS_EMBEDDED_CFG
+    totalLen += kEmbeddedRtl8723dBtCfg_len;
+#endif
+    if (totalLen == 0 || totalLen > rtwbt::kRtlMaxFwBytes) {
+        return false;
+    }
+    auto *blob = static_cast<uint8_t *>(IOMalloc(totalLen));
+    if (!blob) {
+        return false;
+    }
+    memcpy(blob, kEmbeddedRtl8723dBtFw, kEmbeddedRtl8723dBtFw_len);
+#ifdef RTWBT_HAS_EMBEDDED_CFG
+    if (kEmbeddedRtl8723dBtCfg_len > 0) {
+        memcpy(blob + kEmbeddedRtl8723dBtFw_len, kEmbeddedRtl8723dBtCfg, kEmbeddedRtl8723dBtCfg_len);
+    }
+#endif
+    const IOReturn kr = uploadFirmwareBlob(blob, totalLen);
+    IOFree(blob, totalLen);
+    return kr == kIOReturnSuccess;
+#else
+    return false;
+#endif
 }
 
 IOReturn RealtekBTFirmware::sendHciCommand(uint16_t opcode, const uint8_t *params, uint8_t paramLen) {
@@ -92,12 +134,22 @@ IOReturn RealtekBTFirmware::uploadFirmwareBlob(const uint8_t *blob, uint32_t len
         IOSleep(2);
     }
 
+    // Issue HCI Reset (0x0C03) and release the USB handle so macOS bluetoothd (with BlueToolFixup)
+    // can adopt the controller cleanly as a standard USB HCI device.
+    if (kr == kIOReturnSuccess) {
+        const IOReturn resetKr = sendHciCommand(rtwbt::kHciOpReset, nullptr, 0);
+        if (resetKr != kIOReturnSuccess) {
+            IOLog("RealtekBTFirmware: post-upload HCI Reset returned 0x%x (continuing handoff)\n", resetKr);
+        }
+        IOSleep(150);
+    }
+
     usbDevice->close(this);
 
     if (kr == kIOReturnSuccess) {
         fwLoaded = true;
         setProperty("RtwBtFirmwareLoaded", true);
-        IOLog("RealtekBTFirmware: uploaded %u bytes (%u fragments) to %04X:%04X\n",
+        IOLog("RealtekBTFirmware: uploaded %u bytes (%u fragments) to %04X:%04X and handed off via HCI Reset\n",
               len, fragmentsSent, vid, pid);
     }
     return kr;

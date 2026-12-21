@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <IOBluetooth/IOBluetooth.h>
 #import <IOKit/IOKitLib.h>
 #import <Security/Security.h>
 #include <stdint.h>
@@ -202,6 +203,9 @@ static void deletePasswordFromKeychain(NSString *ssid) {
 @property (assign, nonatomic) BOOL          autoConnectAttempted;
 @property (assign, nonatomic) BOOL          wifiPresent;
 @property (assign, nonatomic) BOOL          btPresent;
+@property (assign, nonatomic) BOOL          macBtControllerPresent;
+@property (assign, nonatomic) BOOL          macBtPoweredOn;
+@property (copy, nonatomic)   NSString     *macBtAddress;
 @property (assign, nonatomic) struct RtwStatusOutput    lastWifiStatus;
 @property (assign, nonatomic) struct BtStatusOutput     lastBtStatus;
 @property (assign, nonatomic) struct RtwScanListOutput  lastScanList;
@@ -240,6 +244,25 @@ static void deletePasswordFromKeychain(NSString *ssid) {
     [self updateIcon];
 }
 
+- (BOOL)uploadBtFirmwareNow {
+    io_connect_t btConn = openKext("RealtekBTFirmware");
+    if (btConn == IO_OBJECT_NULL) return NO;
+
+    NSData *btFw  = findFirmwareData(@"rtl8723d_fw.bin");
+    NSData *btCfg = findFirmwareData(@"rtl8723d_config.bin");
+    BOOL ok = NO;
+    if (btFw && btFw.length > 0 && btFw.length + btCfg.length <= 131072) {
+        NSMutableData *blob = [btFw mutableCopy];
+        if (btCfg) [blob appendData:btCfg];
+        kern_return_t kr = IOConnectCallStructMethod(
+            btConn, kBtMethodLoadFirmware, blob.bytes, blob.length, NULL, NULL
+        );
+        ok = (kr == KERN_SUCCESS);
+    }
+    IOServiceClose(btConn);
+    return ok;
+}
+
 - (void)refreshStateAndAutoLoad {
     // 1. Poll Wi-Fi kext and auto-load firmware if present on disk
     io_connect_t wifiConn = openKext("RealtekWiFi");
@@ -274,7 +297,7 @@ static void deletePasswordFromKeychain(NSString *ssid) {
         self.lastWifiStatus = empty;
     }
 
-    // 2. Poll Bluetooth kext and auto-load firmware if present on disk
+    // 2. Poll RealtekBTFirmware kext and auto-load firmware if present on disk
     io_connect_t btConn = openKext("RealtekBTFirmware");
     if (btConn != IO_OBJECT_NULL) {
         self.btPresent = YES;
@@ -283,28 +306,34 @@ static void deletePasswordFromKeychain(NSString *ssid) {
         size_t outSize = sizeof(bst);
         if (IOConnectCallStructMethod(btConn, kBtMethodGetStatus, NULL, 0, &bst, &outSize) == KERN_SUCCESS) {
             if (!bst.fwLoaded) {
-                NSData *btFw  = findFirmwareData(@"rtl8723d_fw.bin");
-                NSData *btCfg = findFirmwareData(@"rtl8723d_config.bin");
-                if (btFw && btFw.length > 0 && btFw.length + btCfg.length <= 131072) {
-                    NSMutableData *blob = [btFw mutableCopy];
-                    if (btCfg) [blob appendData:btCfg];
-                    kern_return_t kr = IOConnectCallStructMethod(
-                        btConn, kBtMethodLoadFirmware, blob.bytes, blob.length, NULL, NULL
-                    );
-                    if (kr == KERN_SUCCESS) {
-                        outSize = sizeof(bst);
-                        IOConnectCallStructMethod(btConn, kBtMethodGetStatus, NULL, 0, &bst, &outSize);
-                    }
+                IOServiceClose(btConn);
+                [self uploadBtFirmwareNow];
+                btConn = openKext("RealtekBTFirmware");
+                if (btConn != IO_OBJECT_NULL) {
+                    outSize = sizeof(bst);
+                    IOConnectCallStructMethod(btConn, kBtMethodGetStatus, NULL, 0, &bst, &outSize);
                 }
             }
             self.lastBtStatus = bst;
         }
-        IOServiceClose(btConn);
+        if (btConn != IO_OBJECT_NULL) IOServiceClose(btConn);
     } else {
         self.btPresent = NO;
         struct BtStatusOutput empty;
         memset(&empty, 0, sizeof(empty));
         self.lastBtStatus = empty;
+    }
+
+    // 3. Read native macOS IOBluetoothHostController state (bluetoothd adoption)
+    IOBluetoothHostController *btCtrl = [IOBluetoothHostController defaultController];
+    if (btCtrl) {
+        self.macBtControllerPresent = YES;
+        self.macBtPoweredOn = ([btCtrl powerState] == kBluetoothHCIPowerStateON);
+        self.macBtAddress = [btCtrl addressAsString];
+    } else {
+        self.macBtControllerPresent = NO;
+        self.macBtPoweredOn = NO;
+        self.macBtAddress = nil;
     }
 }
 
@@ -448,7 +477,7 @@ static void deletePasswordFromKeychain(NSString *ssid) {
 - (void)rebuildMenu {
     [self.menu removeAllItems];
 
-    // Title / Status header
+    // Title / Wi-Fi status header
     NSMenuItem *header = [[NSMenuItem alloc] initWithTitle:@"Wi-Fi" action:nil keyEquivalent:@""];
     header.enabled = NO;
     if (!self.wifiPresent) {
@@ -541,17 +570,41 @@ static void deletePasswordFromKeychain(NSString *ssid) {
 
     [self.menu addItem:[NSMenuItem separatorItem]];
 
-    // Bluetooth status line
+    // Native macOS Bluetooth status section
     NSMenuItem *btItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
     btItem.enabled = NO;
     if (!self.btPresent) {
         btItem.title = @"Bluetooth (0BDA:B009): Kext not loaded";
-    } else if (self.lastBtStatus.fwLoaded) {
-        btItem.title = @"Bluetooth (0BDA:B009): Ready";
-    } else {
+    } else if (!self.lastBtStatus.fwLoaded) {
         btItem.title = @"Bluetooth (0BDA:B009): Firmware Needed";
+    } else if (self.macBtControllerPresent && self.macBtPoweredOn) {
+        if (self.macBtAddress.length > 0) {
+            btItem.title = [NSString stringWithFormat:@"Bluetooth: On (%@)", self.macBtAddress];
+        } else {
+            btItem.title = @"Bluetooth: On (macOS Ready)";
+        }
+    } else if (self.macBtControllerPresent) {
+        btItem.title = @"Bluetooth: Off (FW Loaded)";
+    } else {
+        btItem.title = @"Bluetooth: FW Loaded (Check BlueToolFixup)";
     }
     [self.menu addItem:btItem];
+
+    if (self.btPresent) {
+        NSMenuItem *reloadBt = [[NSMenuItem alloc] initWithTitle:@"Reload Bluetooth Firmware"
+                                                          action:@selector(onReloadBluetoothFw:)
+                                                   keyEquivalent:@""];
+        reloadBt.target = self;
+        [self.menu addItem:reloadBt];
+    }
+
+    NSMenuItem *btSettings = [[NSMenuItem alloc] initWithTitle:@"Open Bluetooth Settings…"
+                                                        action:@selector(onOpenBluetoothSettings:)
+                                                 keyEquivalent:@""];
+    btSettings.target = self;
+    [self.menu addItem:btSettings];
+
+    [self.menu addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem *importFw = [[NSMenuItem alloc] initWithTitle:@"Import Firmware Files (.bin)…"
                                                       action:@selector(onImportFirmware:)
@@ -586,6 +639,17 @@ static void deletePasswordFromKeychain(NSString *ssid) {
 - (void)onRescan:(id)sender {
     (void)sender;
     [self triggerScanInternal:NO];
+}
+
+- (void)onReloadBluetoothFw:(id)sender {
+    (void)sender;
+    BOOL ok = [self uploadBtFirmwareNow];
+    self.lastError = ok ? nil : @"BT firmware missing or upload failed";
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf refreshStateAndAutoLoad];
+        [weakSelf rebuildMenu];
+    });
 }
 
 - (void)onDisconnect:(id)sender {
@@ -682,6 +746,12 @@ static void deletePasswordFromKeychain(NSString *ssid) {
             [self rebuildMenu];
         }
     }
+}
+
+- (void)onOpenBluetoothSettings:(id)sender {
+    (void)sender;
+    [[NSWorkspace sharedWorkspace] openURL:
+     [NSURL URLWithString:@"x-apple.systempreferences:com.apple.BluetoothSettings"]];
 }
 
 - (void)onOpenNetworkSettings:(id)sender {

@@ -124,7 +124,7 @@ jobs:
           cp Info.plist build/RealtekWiFiBar.app/Contents/Info.plist
           clang -arch x86_64 -mmacosx-version-min=12.0 -fobjc-arc -Os -Wall -Wextra \
             RealtekWiFiBar.m \
-            -framework Cocoa -framework IOKit -framework CoreFoundation -framework Security \
+            -framework Cocoa -framework IOKit -framework CoreFoundation -framework Security -framework IOBluetooth \
             -o build/RealtekWiFiBar.app/Contents/MacOS/RealtekWiFiBar
           codesign --force --deep --sign - build/RealtekWiFiBar.app
           file build/RealtekWiFiBar.app/Contents/MacOS/RealtekWiFiBar
