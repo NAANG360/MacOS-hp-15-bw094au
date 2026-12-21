@@ -9,117 +9,92 @@ on:
       - '.github/workflows/build-kexts.yml'
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
 jobs:
-  build-stoney-thermal:
+  build-and-release:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache MacKernelSDK
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: MacKernelSDK
+          key: mackernelsdk-v1
+
       - name: Clone Acidanthera MacKernelSDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git
+
+      - name: Cache StoneyThermal build
+        id: cache-stoney
+        uses: actions/cache@v4
+        with:
+          path: kexts/StoneyThermal/build/StoneyThermal-Release.zip
+          key: stoney-thermal-${{ hashFiles('kexts/StoneyThermal/**') }}
 
       - name: Build StoneyThermal.kext
+        if: steps.cache-stoney.outputs.cache-hit != 'true'
         working-directory: kexts/StoneyThermal
         run: |
-          make MACKERNELSDK="$GITHUB_WORKSPACE/MacKernelSDK"
+          make -j"$(sysctl -n hw.ncpu)" MACKERNELSDK="$GITHUB_WORKSPACE/MacKernelSDK"
           file build/StoneyThermal.kext/Contents/MacOS/StoneyThermal
-          nm -gU build/StoneyThermal.kext/Contents/MacOS/StoneyThermal | grep -E "kmod_info|StoneyThermal"
+          (cd build && zip -r StoneyThermal-Release.zip StoneyThermal.kext)
 
-      - name: Package StoneyThermal release zip
-        working-directory: kexts/StoneyThermal/build
-        run: |
-          zip -r StoneyThermal-Release.zip StoneyThermal.kext
-
-      - name: Upload StoneyThermal artifact
-        uses: actions/upload-artifact@v4
+      - name: Cache RealtekWiFi build
+        id: cache-wifi
+        uses: actions/cache@v4
         with:
-          name: StoneyThermal-Release
-          path: kexts/StoneyThermal/build/StoneyThermal-Release.zip
+          path: kexts/RealtekWiFi/build/RealtekWiFi-Release.zip
+          key: realtek-wifi-${{ hashFiles('kexts/RealtekWiFi/**') }}
 
-  build-realtek-wifi:
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Clone Acidanthera MacKernelSDK
-        run: |
-          git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git
-
-      - name: Build RealtekWiFi.kext
+      - name: Build RealtekWiFi.kext & rtwctl
+        if: steps.cache-wifi.outputs.cache-hit != 'true'
         working-directory: kexts/RealtekWiFi
         run: |
-          make MACKERNELSDK="$GITHUB_WORKSPACE/MacKernelSDK"
-          file build/RealtekWiFi.kext/Contents/MacOS/RealtekWiFi
-          nm -gU build/RealtekWiFi.kext/Contents/MacOS/RealtekWiFi | grep -E "kmod_info|RealtekWiFi|RealtekUserClient"
-
-      - name: Build rtwctl userspace CLI
-        working-directory: kexts/RealtekWiFi
-        run: |
+          make -j"$(sysctl -n hw.ncpu)" MACKERNELSDK="$GITHUB_WORKSPACE/MacKernelSDK"
           clang -arch x86_64 -mmacosx-version-min=12.0 -Os -Wall -Wextra \
             tools/rtwctl.c -framework IOKit -framework CoreFoundation \
             -o build/rtwctl
-          file build/rtwctl
+          file build/RealtekWiFi.kext/Contents/MacOS/RealtekWiFi build/rtwctl
+          (cd build && zip -r RealtekWiFi-Release.zip RealtekWiFi.kext rtwctl)
 
-      - name: Package RealtekWiFi release zip
-        working-directory: kexts/RealtekWiFi/build
-        run: |
-          zip -r RealtekWiFi-Release.zip RealtekWiFi.kext rtwctl
-
-      - name: Upload RealtekWiFi artifact
-        uses: actions/upload-artifact@v4
+      - name: Cache RealtekBTFirmware build
+        id: cache-bt
+        uses: actions/cache@v4
         with:
-          name: RealtekWiFi-Release
-          path: kexts/RealtekWiFi/build/RealtekWiFi-Release.zip
+          path: kexts/RealtekBTFirmware/build/RealtekBTFirmware-Release.zip
+          key: realtek-bt-${{ hashFiles('kexts/RealtekBTFirmware/**') }}
 
-  build-realtek-bt:
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Clone Acidanthera MacKernelSDK
-        run: |
-          git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git
-
-      - name: Build RealtekBTFirmware.kext
+      - name: Build RealtekBTFirmware.kext & rtwbtctl
+        if: steps.cache-bt.outputs.cache-hit != 'true'
         working-directory: kexts/RealtekBTFirmware
         run: |
-          make MACKERNELSDK="$GITHUB_WORKSPACE/MacKernelSDK"
-          file build/RealtekBTFirmware.kext/Contents/MacOS/RealtekBTFirmware
-          nm -gU build/RealtekBTFirmware.kext/Contents/MacOS/RealtekBTFirmware | grep -E "kmod_info|RealtekBTFirmware"
-
-      - name: Build rtwbtctl userspace CLI
-        working-directory: kexts/RealtekBTFirmware
-        run: |
+          make -j"$(sysctl -n hw.ncpu)" MACKERNELSDK="$GITHUB_WORKSPACE/MacKernelSDK"
           clang -arch x86_64 -mmacosx-version-min=12.0 -Os -Wall -Wextra \
             tools/rtwbtctl.c -framework IOKit -framework CoreFoundation \
             -o build/rtwbtctl
-          file build/rtwbtctl
+          file build/RealtekBTFirmware.kext/Contents/MacOS/RealtekBTFirmware build/rtwbtctl
+          (cd build && zip -r RealtekBTFirmware-Release.zip RealtekBTFirmware.kext rtwbtctl)
 
-      - name: Package RealtekBTFirmware release zip
-        working-directory: kexts/RealtekBTFirmware/build
-        run: |
-          zip -r RealtekBTFirmware-Release.zip RealtekBTFirmware.kext rtwbtctl
-
-      - name: Upload RealtekBTFirmware artifact
-        uses: actions/upload-artifact@v4
+      - name: Cache RealtekWiFiBar.app build
+        id: cache-app
+        uses: actions/cache@v4
         with:
-          name: RealtekBTFirmware-Release
-          path: kexts/RealtekBTFirmware/build/RealtekBTFirmware-Release.zip
-
-  build-menu-bar-app:
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+          path: app/RealtekWiFiBar/build/RealtekWiFiBar-Release.zip
+          key: realtek-wifibar-${{ hashFiles('app/RealtekWiFiBar/**') }}
 
       - name: Build RealtekWiFiBar.app
+        if: steps.cache-app.outputs.cache-hit != 'true'
         working-directory: app/RealtekWiFiBar
         run: |
           mkdir -p build/RealtekWiFiBar.app/Contents/MacOS
@@ -130,32 +105,16 @@ jobs:
             -framework Cocoa -framework IOKit -framework CoreFoundation -framework Security -framework IOBluetooth \
             -o build/RealtekWiFiBar.app/Contents/MacOS/RealtekWiFiBar
           codesign --force --deep --sign - build/RealtekWiFiBar.app
-          file build/RealtekWiFiBar.app/Contents/MacOS/RealtekWiFiBar
+          (cd build && zip -r RealtekWiFiBar-Release.zip RealtekWiFiBar.app)
 
-      - name: Package RealtekWiFiBar release zip
-        working-directory: app/RealtekWiFiBar/build
+      - name: Collect release assets
         run: |
-          zip -r RealtekWiFiBar-Release.zip RealtekWiFiBar.app
-
-      - name: Upload RealtekWiFiBar artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: RealtekWiFiBar-Release
-          path: app/RealtekWiFiBar/build/RealtekWiFiBar-Release.zip
-
-  publish-release:
-    needs:
-      - build-stoney-thermal
-      - build-realtek-wifi
-      - build-realtek-bt
-      - build-menu-bar-app
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
+          mkdir -p release-assets
+          cp kexts/StoneyThermal/build/StoneyThermal-Release.zip release-assets/
+          cp kexts/RealtekWiFi/build/RealtekWiFi-Release.zip release-assets/
+          cp kexts/RealtekBTFirmware/build/RealtekBTFirmware-Release.zip release-assets/
+          cp app/RealtekWiFiBar/build/RealtekWiFiBar-Release.zip release-assets/
+          ls -lh release-assets
 
       - name: Publish or update latest GitHub Release
         env:
@@ -163,7 +122,6 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
-          ls -lh release-assets
           NOTES="Automated build for HP 15-bw094au (RTL8723DE Wi-Fi/BT + StoneyThermal + RealtekWiFiBar.app) from commit ${SHA}."
           if gh release view latest --repo "$REPO" >/dev/null 2>&1; then
             gh release upload latest release-assets/*.zip --repo "$REPO" --clobber
