@@ -26,13 +26,49 @@ jobs:
           file build/StoneyThermal.kext/Contents/MacOS/StoneyThermal
           nm -gU build/StoneyThermal.kext/Contents/MacOS/StoneyThermal | grep -E "kmod_info|StoneyThermal"
 
-      - name: Package release zip
+      - name: Package StoneyThermal release zip
         working-directory: kexts/StoneyThermal/build
         run: |
           zip -r StoneyThermal-Release.zip StoneyThermal.kext
 
-      - name: Upload kext artifact
+      - name: Upload StoneyThermal artifact
         uses: actions/upload-artifact@v4
         with:
           name: StoneyThermal-Release
           path: kexts/StoneyThermal/build/StoneyThermal-Release.zip
+
+  build-realtek-wifi:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clone Acidanthera MacKernelSDK
+        run: |
+          git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git
+
+      - name: Build RealtekWiFi.kext
+        working-directory: kexts/RealtekWiFi
+        run: |
+          make SDK="$GITHUB_WORKSPACE/MacKernelSDK"
+          file build/RealtekWiFi.kext/Contents/MacOS/RealtekWiFi
+          nm -gU build/RealtekWiFi.kext/Contents/MacOS/RealtekWiFi | grep -E "kmod_info|RealtekWiFi|RealtekUserClient"
+
+      - name: Build rtwctl userspace CLI
+        working-directory: kexts/RealtekWiFi
+        run: |
+          clang -arch x86_64 -mmacosx-version-min=12.0 -Os -Wall -Wextra \
+            tools/rtwctl.c -framework IOKit -framework CoreFoundation \
+            -o build/rtwctl
+          file build/rtwctl
+
+      - name: Package RealtekWiFi release zip
+        working-directory: kexts/RealtekWiFi/build
+        run: |
+          zip -r RealtekWiFi-Release.zip RealtekWiFi.kext rtwctl
+
+      - name: Upload RealtekWiFi artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealtekWiFi-Release
+          path: kexts/RealtekWiFi/build/RealtekWiFi-Release.zip

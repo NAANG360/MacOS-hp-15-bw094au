@@ -19,6 +19,7 @@
 |---|---|---|
 | **CPU** | AMD A9-9420 (Family `15h` Model `70h`, Stoney Ridge, 2C/2T) | `AMD_Vanilla` (`ProvideCurrentCpuInfo=True`, 2-core patch) |
 | **iGPU** | AMD Radeon R5 Graphics (`1002:98E4`, GCN 3 / GFX8) | `UnifiedRed` / `CarrizoRed` + Polaris 11 (`0x67EF`) spoof |
+| **Wi-Fi** | Realtek PCIe 802.11b/g/n (`RTL8723DE` / `RTL8723BE` / `RTL8821CE`) | `RealtekWiFi.kext` (in-progress custom stack in `kexts/RealtekWiFi/`) |
 | **USB 3.0** | AMD FCH xHCI (`1022:7914`) | `FCHXHCIFix.kext` + `AppleUSBXHCI::reset()` 1000 ms patch |
 | **Audio** | Realtek ALC (PCI `0x9,0x2`) | `AppleALC.kext` (`layout-id = 21`) |
 | **Ethernet** | Realtek RTL8111 | `RealtekRTL8111.kext` |
@@ -38,9 +39,10 @@ MacOS-hp-15-bw094au/
 │   ├── add_voodoo_horndis.py    # VoodooPS2Controller (+ PlugIns) & HoRNDIS installer
 │   └── fix_trackpad.py          # Linux I2C vs PS/2 auto-detect trackpad patcher
 ├── kexts/
+│   ├── RealtekWiFi/             # Custom Realtek PCIe Wi-Fi stack (IOEthernetController + rtwctl)
 │   └── StoneyThermal/           # Custom IOKit kext reading AMD Family 15h M70h D18F3 thermal sensor
 └── .github/workflows/
-    └── build-kexts.yml          # Cloud macOS-14 MacKernelSDK kext build pipeline
+    └── build-kexts.yml          # Cloud macOS-14 MacKernelSDK kext + CLI build pipeline
 ```
 
 ---
@@ -62,8 +64,16 @@ python3 scripts/fix_trackpad.py --efi /path/to/EFI --mode auto
 
 ## Custom Kext Roadmap
 
-- [x] **`StoneyThermal.kext` (scaffold)** — Native `IOService` matching AMD Family `15h` Model `70h` Northbridge Function 3 (`1022:15B3`, `D18F3`), polling `REG_REPORTED_TEMPERATURE` (`0xA4`) and publishing die temperature to IORegistry.
-- [ ] **VirtualSMC Integration** — Register `TC0D` / `TC0P` SMC keys from `StoneyThermal` so Stats / HWMonitor / macOS fan tooling read live CPU thermals.
+### `RealtekWiFi.kext` + `rtwctl`
+- [x] **Milestone 1 — PCIe Bring-Up & Control Plane:** Matches `RTL8723DE` (`10EC:D723`), `RTL8723BE` (`10EC:B723`), `RTL8821CE` (`10EC:C821`), and `RTL8188EE` (`10EC:8179`), maps BAR2 MMIO, reads `REG_SYS_CFG1` & `REG_MACID`, allocates 32-bit DMA rings (`RXQ`, `BEQ`, `MGQ`), attaches an `IOEthernetController` (`enX`), and exposes `RealtekUserClient` + `rtwctl`.
+- [ ] **Milestone 2 — Power-On, EFUSE & Firmware Download:** Port Realtek `rtw88` / `rtlwifi` power-on sequences (`pwrseq`), EFUSE logical map parser (real factory MAC + TX power calibration), and 8051 MCU firmware upload (`REG_MCU_FWDL`).
+- [ ] **Milestone 3 — PHY/RF & 802.11 State Machine:** Port baseband/RF init tables, channel tuning, beacon/probe scanning, open + WPA2-PSK 4-way handshake, and 802.11 <-> Ethernet II frame translation in `outputPacket` / RX IRQ.
+
+### `StoneyThermal.kext`
+- [x] **Scaffold:** Native `IOService` matching AMD Family `15h` Model `70h` Northbridge Function 3 (`1022:15B3`, `D18F3`), polling `REG_REPORTED_TEMPERATURE` (`0xA4`) and publishing die temperature to IORegistry.
+- [ ] **VirtualSMC Integration:** Register `TC0D` / `TC0P` SMC keys so Stats / HWMonitor read live CPU thermals.
+
+### Platform & GPU
 - [ ] **HP WMI / Hotkey Driver** — Map HP 15-bw ACPI hotkey events cleanly in macOS.
 - [ ] **UnifiedRed / Stoney Ridge Sonoma Fixes** — Investigate S3 sleep/wake GPU re-init, HDMI audio, and UVD/VCE acceleration on macOS 14.
 
