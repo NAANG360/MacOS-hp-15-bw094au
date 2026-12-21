@@ -36,8 +36,9 @@ class RealtekBTFirmware : public IOService {
     OSDeclareDefaultStructors(RealtekBTFirmware)
 
 public:
-    bool start(IOService *provider) override;
-    void stop(IOService *provider) override;
+    IOService *probe(IOService *provider, SInt32 *score) override;
+    bool       start(IOService *provider) override;
+    void       stop(IOService *provider) override;
 
     void     fillStatus(rtwbt::BtStatusOutput &out) const;
     IOReturn uploadFirmwareBlob(const uint8_t *blob, uint32_t len);
@@ -47,11 +48,15 @@ private:
     uint16_t         vid {0};
     uint16_t         pid {0};
     bool             fwLoaded {false};
-    uint8_t          romVersion {0};
+    uint8_t          romVersion {1};
     uint16_t         lmpSubversion {0x8723};
     uint32_t         fragmentsSent {0};
 
     IOReturn sendHciCommand(uint16_t opcode, const uint8_t *params, uint8_t paramLen);
+    bool     parseEpatchAndConfig(const uint8_t *blob,
+                                  uint32_t len,
+                                  uint8_t **outPayload,
+                                  uint32_t &outLen);
     bool     tryLoadEmbeddedFirmware();
 };
 

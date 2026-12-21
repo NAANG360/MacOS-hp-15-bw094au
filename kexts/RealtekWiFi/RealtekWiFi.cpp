@@ -12,6 +12,7 @@ OSDefineMetaClassAndStructors(RealtekWiFi, IOEthernetController)
 
 bool RealtekWiFi::start(IOService *provider) {
     if (!super::start(provider)) {
+        IOLog("RealtekWiFi: super::start(provider) failed\n");
         return false;
     }
 
@@ -21,28 +22,39 @@ bool RealtekWiFi::start(IOService *provider) {
         return false;
     }
 
+    if (!pciDevice->open(this)) {
+        IOLog("RealtekWiFi: failed to open IOPCIDevice provider\n");
+        pciDevice = nullptr;
+        return false;
+    }
+
     if (!hw.init(pciDevice)) {
+        IOLog("RealtekWiFi: hw.init() failed (BAR mapping)\n");
+        pciDevice->close(this);
+        pciDevice = nullptr;
         return false;
     }
 
     if (hw.powerOn()) {
         hw.readEfuseLogicalMap();
         hw.applyAntennaSelection();
+    } else {
+        IOLog("RealtekWiFi: warning: initial powerOn() timed out (continuing attach)\n");
     }
 
-    if (!hw.allocateDmaRings()) {
-        IOLog("RealtekWiFi: failed to allocate 32-bit DMA rings\n");
-        hw.release();
-        return false;
+    const bool dmaOk = hw.allocateDmaRings();
+    if (!dmaOk) {
+        IOLog("RealtekWiFi: warning: failed to allocate 32-bit DMA rings (continuing for diagnostics)\n");
+        setProperty("RtwInitError", "dma_alloc_failed");
     }
 
     hw.readMacAddress(macAddr.bytes);
     wifi.init(&hw, macAddr.bytes);
 
-    IOLog("RealtekWiFi: active MAC %02x:%02x:%02x:%02x:%02x:%02x (efuse=%s ant_sel=%u)\n",
+    IOLog("RealtekWiFi: active MAC %02x:%02x:%02x:%02x:%02x:%02x (efuse=%s ant_sel=%u dma=%d)\n",
           macAddr.bytes[0], macAddr.bytes[1], macAddr.bytes[2],
           macAddr.bytes[3], macAddr.bytes[4], macAddr.bytes[5],
-          hw.isEfuseValid() ? "valid" : "fallback", hw.antennaSel());
+          hw.isEfuseValid() ? "valid" : "fallback", hw.antennaSel(), dmaOk ? 1 : 0);
 
     setProperty("RtwChipName", hw.chipSpec().name);
     setProperty("RtwFirmwareName", hw.chipSpec().firmwareName);
@@ -50,51 +62,81 @@ bool RealtekWiFi::start(IOService *provider) {
     setProperty("RtwSysCfg1", static_cast<unsigned long long>(hw.sysCfg1()), 32);
     setProperty("RtwEfuseValid", hw.isEfuseValid());
     setProperty("RtwAntennaSel", static_cast<unsigned long long>(hw.antennaSel()), 8);
+    setProperty("RtwDmaReady", dmaOk);
 
     IOWorkLoop *wl = getWorkLoop();
     if (!wl) {
+        IOLog("RealtekWiFi: getWorkLoop() returned null\n");
         hw.release();
+        pciDevice->close(this);
+        pciDevice = nullptr;
         return false;
     }
 
-    irqSource = IOInterruptEventSource::interruptEventSource(
-        this,
-        &RealtekWiFi::handleInterrupt,
-        pciDevice,
-        0
-    );
-    if (!irqSource || wl->addEventSource(irqSource) != kIOReturnSuccess) {
-        IOLog("RealtekWiFi: failed to attach interrupt source\n");
-        OSSafeReleaseNULL(irqSource);
-        hw.release();
-        return false;
+    // Prefer MSI (index 1) if available, otherwise fall back to legacy IRQ (index 0)
+    int irqIndex = -1;
+    for (int idx = 1; idx >= 0; --idx) {
+        int irqType = 0;
+        if (pciDevice->getInterruptType(idx, &irqType) == kIOReturnSuccess) {
+            IOInterruptEventSource *cand = IOInterruptEventSource::interruptEventSource(
+                this,
+                &RealtekWiFi::handleInterrupt,
+                pciDevice,
+                idx
+            );
+            if (cand && wl->addEventSource(cand) == kIOReturnSuccess) {
+                irqSource = cand;
+                irqIndex  = idx;
+                break;
+            }
+            OSSafeReleaseNULL(cand);
+        }
+    }
+    if (irqSource) {
+        IOLog("RealtekWiFi: attached interrupt source index %d\n", irqIndex);
+    } else {
+        IOLog("RealtekWiFi: warning: no PCI interrupt source attached (polling fallback active)\n");
     }
 
     scanTimer = IOTimerEventSource::timerEventSource(this, &RealtekWiFi::handleScanTimer);
     if (!scanTimer || wl->addEventSource(scanTimer) != kIOReturnSuccess) {
-        wl->removeEventSource(irqSource);
-        OSSafeReleaseNULL(irqSource);
+        IOLog("RealtekWiFi: failed to attach timer source\n");
+        if (irqSource) {
+            wl->removeEventSource(irqSource);
+            OSSafeReleaseNULL(irqSource);
+        }
         OSSafeReleaseNULL(scanTimer);
         hw.release();
+        pciDevice->close(this);
+        pciDevice = nullptr;
         return false;
     }
 
     if (!setupMediumDictionary()) {
+        IOLog("RealtekWiFi: setupMediumDictionary failed\n");
         wl->removeEventSource(scanTimer);
-        wl->removeEventSource(irqSource);
+        if (irqSource) {
+            wl->removeEventSource(irqSource);
+            OSSafeReleaseNULL(irqSource);
+        }
         OSSafeReleaseNULL(scanTimer);
-        OSSafeReleaseNULL(irqSource);
         hw.release();
+        pciDevice->close(this);
+        pciDevice = nullptr;
         return false;
     }
 
     if (!attachInterface(reinterpret_cast<IONetworkInterface **>(&netIf), true)) {
         IOLog("RealtekWiFi: attachInterface failed\n");
         wl->removeEventSource(scanTimer);
-        wl->removeEventSource(irqSource);
+        if (irqSource) {
+            wl->removeEventSource(irqSource);
+            OSSafeReleaseNULL(irqSource);
+        }
         OSSafeReleaseNULL(scanTimer);
-        OSSafeReleaseNULL(irqSource);
         hw.release();
+        pciDevice->close(this);
+        pciDevice = nullptr;
         return false;
     }
 
@@ -125,7 +167,10 @@ void RealtekWiFi::stop(IOService *provider) {
     }
 
     hw.release();
-    pciDevice = nullptr;
+    if (pciDevice) {
+        pciDevice->close(this);
+        pciDevice = nullptr;
+    }
     super::stop(provider);
 }
 
