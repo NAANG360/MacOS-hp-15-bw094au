@@ -9,6 +9,9 @@ on:
       - '.github/workflows/build-kexts.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-stoney-thermal:
     runs-on: macos-latest
@@ -139,3 +142,36 @@ jobs:
         with:
           name: RealtekWiFiBar-Release
           path: app/RealtekWiFiBar/build/RealtekWiFiBar-Release.zip
+
+  publish-release:
+    needs:
+      - build-stoney-thermal
+      - build-realtek-wifi
+      - build-realtek-bt
+      - build-menu-bar-app
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish or update latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          ls -lh release-assets
+          NOTES="Automated build for HP 15-bw094au (RTL8723DE Wi-Fi/BT + StoneyThermal + RealtekWiFiBar.app) from commit ${SHA}."
+          if gh release view latest --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload latest release-assets/*.zip --repo "$REPO" --clobber
+            gh release edit latest --repo "$REPO" --notes "$NOTES" --latest
+          else
+            gh release create latest release-assets/*.zip \
+              --repo "$REPO" \
+              --title "HP 15-bw094au Wireless & Kexts (Latest)" \
+              --notes "$NOTES" \
+              --latest
+          fi
