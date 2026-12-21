@@ -2,6 +2,11 @@
 #include <IOKit/IOLib.h>
 #include <sys/kpi_mbuf.h>
 
+#if __has_include("rtw8723d_fw_embedded.h")
+#include "rtw8723d_fw_embedded.h"
+#define RTW_HAS_EMBEDDED_FW 1
+#endif
+
 #define super IOEthernetController
 OSDefineMetaClassAndStructors(RealtekWiFi, IOEthernetController)
 
@@ -157,6 +162,15 @@ IOReturn RealtekWiFi::enable(IONetworkInterface * /*netif*/) {
         hw.powerOn();
         hw.applyAntennaSelection();
     }
+#ifdef RTW_HAS_EMBEDDED_FW
+    if (!hw.isFirmwareLoaded()) {
+        if (hw.loadFirmware(kEmbeddedRtw8723dFw, kEmbeddedRtw8723dFw_len)) {
+            setProperty("RtwFirmwareLoaded", true);
+            setProperty("RtwFirmwareVersion", static_cast<unsigned long long>(hw.firmwareVersion()), 16);
+            setProperty("RtwRfReady", hw.isRfReady());
+        }
+    }
+#endif
     hw.programDmaRingRegisters();
     if (irqSource) irqSource->enable();
     hw.enableInterrupts();

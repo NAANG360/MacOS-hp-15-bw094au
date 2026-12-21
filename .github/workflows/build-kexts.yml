@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - 'kexts/**'
+      - 'app/**'
       - '.github/workflows/build-kexts.yml'
   workflow_dispatch:
 
@@ -108,3 +109,33 @@ jobs:
         with:
           name: RealtekBTFirmware-Release
           path: kexts/RealtekBTFirmware/build/RealtekBTFirmware-Release.zip
+
+  build-menu-bar-app:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build RealtekWiFiBar.app
+        working-directory: app/RealtekWiFiBar
+        run: |
+          mkdir -p build/RealtekWiFiBar.app/Contents/MacOS
+          mkdir -p build/RealtekWiFiBar.app/Contents/Resources
+          cp Info.plist build/RealtekWiFiBar.app/Contents/Info.plist
+          clang -arch x86_64 -mmacosx-version-min=12.0 -fobjc-arc -Os -Wall -Wextra \
+            RealtekWiFiBar.m \
+            -framework Cocoa -framework IOKit -framework CoreFoundation -framework Security \
+            -o build/RealtekWiFiBar.app/Contents/MacOS/RealtekWiFiBar
+          codesign --force --deep --sign - build/RealtekWiFiBar.app
+          file build/RealtekWiFiBar.app/Contents/MacOS/RealtekWiFiBar
+
+      - name: Package RealtekWiFiBar release zip
+        working-directory: app/RealtekWiFiBar/build
+        run: |
+          zip -r RealtekWiFiBar-Release.zip RealtekWiFiBar.app
+
+      - name: Upload RealtekWiFiBar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealtekWiFiBar-Release
+          path: app/RealtekWiFiBar/build/RealtekWiFiBar-Release.zip
